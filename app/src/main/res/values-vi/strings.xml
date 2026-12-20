@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">An Nguyên Staff</string>
+    <string name="company_legal_name">CÔNG TY TNHH TMDV TBYT AN NGUYÊN</string>
+    <string name="entity_an_short">An Nguyên (0317818605)</string>
+    <string name="entity_nt_short">Nam Thanh (0318438162)</string>
+    <string name="ota_card_title">Trung tâm Cập nhật Phần mềm OTA (ANMAPK1)</string>
+    <string name="ota_btn_check_now">Kiểm tra cập nhật OTA</string>
+    <string name="ota_btn_install_now">Tải &amp; Cài đặt Bản cập nhật</string>
+    <string name="ota_badge_mandatory">BẮT BUỘC</string>
+    <string name="ota_badge_optional">TÙY CHỌN</string>
+</resources>

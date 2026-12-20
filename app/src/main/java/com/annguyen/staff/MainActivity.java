@@ -1,0 +1,1456 @@
+package com.annguyen.staff;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 1.3 - v1.0.0 Build 1):
+ * - Song ngu Viet / Anh, toi uu thao tac 1 tay tren man hinh doc.
+ * - Thanh chuyen doi nhanh 2 phap nhan: An Nguyen (0317818605) <-> Nam Thanh (0318438162).
+ * - Trung tam Cap nhat OTA (Staff_Apk_Releases): tu kiem tra ngam + nut bam thu cong chu ky cho
+ *   luy tien 5 + n*5 phut (toi da 10 lan/ngay) kem dong ho dem nguoc MM:SS, tai qua CDN/Drive,
+ *   xac thuc 4 chot chan (PK + Size + SHA-256 + RSA-2048 ANMAPK1), ho tro Optional & Mandatory.
+ * - Hien thi phan khu nghiep vu theo dung 3 nhom vai tro (CSKH-Ky thuat / Ke toan / Quan ly-GD).
+ */
+public final class MainActivity extends Activity {
+
+    private static final int COLOR_NAVY = Color.parseColor("#0F4C68");
+    private static final int COLOR_TEAL = Color.parseColor("#007C92");
+    private static final int COLOR_GOLD = Color.parseColor("#E6B828");
+    private static final int COLOR_BG = Color.parseColor("#F2F6F8");
+    private static final int COLOR_CARD = Color.WHITE;
+    private static final int COLOR_TEXT_DARK = Color.parseColor("#13262F");
+    private static final int COLOR_TEXT_MUTED = Color.parseColor("#526873");
+    private static final int COLOR_DANGER = Color.parseColor("#B42318");
+    private static final int COLOR_SUCCESS = Color.parseColor("#0E763C");
+    private static final int COLOR_WARN = Color.parseColor("#B54708");
+
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    private volatile boolean otaCheckInFlight = false;
+    private volatile boolean otaDownloadInFlight = false;
+
+    private Button btnManualCheckOta;
+    private TextView tvOtaStatusMessage;
+    private TextView tvOtaMetaLine;
+    private ProgressBar otaDownloadBar;
+    private TextView tvOtaProgressLabel;
+    private Button btnDownloadInstallOta;
+
+    private AlertDialog activeMandatoryDialog = null;
+
+    private final Runnable cooldownCountdownRunnable = new Runnable() {
+        @Override
+        public void run() {
+            refreshOtaCheckButtonState();
+            uiHandler.postDelayed(this, 1000L);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Window w = getWindow();
+        if (w != null) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setStatusBarColor(COLOR_NAVY);
+        }
+        rebuildWorkspaceUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (SecureSessionStore.isUnlockRequired(this)) {
+            redirectToAuth(true, null);
+            return;
+        }
+        rebuildWorkspaceUi();
+        uiHandler.removeCallbacks(cooldownCountdownRunnable);
+        uiHandler.post(cooldownCountdownRunnable);
+
+        verifyRemoteSessionHeartbeat();
+
+        OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
+        if (cachedRel != null && cachedRel.isMandatory) {
+            showMandatoryUpdateModal(cachedRel);
+        } else if (OtaUpdateManager.shouldRunSilentStartupCheck(this) && !otaCheckInFlight && !otaDownloadInFlight) {
+            executeOtaCheck(false);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        uiHandler.removeCallbacks(cooldownCountdownRunnable);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        SecureSessionStore.markAppBackgroundedNow(this);
+    }
+
+    @Override
+    protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
+        dismissMandatoryModalQuietly();
+        ioExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value,
+                getResources().getDisplayMetrics()
+        );
+    }
+
+    private GradientDrawable roundedBox(int fill, int radiusDp, int stroke, int strokeDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fill);
+        gd.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) {
+            gd.setStroke(dp(strokeDp), stroke);
+        }
+        return gd;
+    }
+
+    private void redirectToAuth(boolean forceUnlock, String revokedReason) {
+        dismissMandatoryModalQuietly();
+        Intent i = new Intent(this, AuthActivity.class);
+        i.putExtra(AuthActivity.EXTRA_FORCE_UNLOCK, forceUnlock);
+        if (revokedReason != null && !revokedReason.isEmpty()) {
+            i.putExtra(AuthActivity.EXTRA_REVOKED_REASON, revokedReason);
+        }
+        startActivity(i);
+        finish();
+    }
+
+    private void dismissMandatoryModalQuietly() {
+        if (activeMandatoryDialog != null) {
+            try {
+                if (activeMandatoryDialog.isShowing()) {
+                    activeMandatoryDialog.dismiss();
+                }
+            } catch (RuntimeException ignored) {
+            }
+            activeMandatoryDialog = null;
+        }
+    }
+
+    private void verifyRemoteSessionHeartbeat() {
+        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+        if (sess == null || sess.offlineDemoMode) {
+            return;
+        }
+        final boolean isEn = StaffConfig.isEnglish(this);
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RelayApiClient.HeartbeatResult hb =
+                        RelayApiClient.checkSessionHeartbeat(MainActivity.this, sess, isEn);
+                if (hb.revoked) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing()) {
+                                return;
+                            }
+                            SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                            redirectToAuth(false, hb.message);
+                        }
+                    });
+                } else if (hb.ok && hb.latestOtaVersionCode > StaffConfig.APP_VERSION_CODE && !otaCheckInFlight) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !otaCheckInFlight && !otaDownloadInFlight) {
+                                executeOtaCheck(false);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // =========================================================================
+    // Main Workspace Layout Builder
+    // =========================================================================
+    private void rebuildWorkspaceUi() {
+        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+        if (sess == null) {
+            redirectToAuth(false, null);
+            return;
+        }
+        final boolean isEn = StaffConfig.isEnglish(this);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(COLOR_BG);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+
+        root.addView(buildTopHeader(sess, isEn));
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(14), dp(14), dp(14), dp(26));
+
+        body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());
+        body.addView(buildOtaUpdateCenterCard(sess, isEn), cardLayoutParams());
+
+        if (StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
+            body.addView(buildManagerExecutiveCard(sess, isEn), cardLayoutParams());
+        }
+        if (StaffConfig.ROLE_STAFF_TECH_CS.equals(sess.role) || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
+            body.addView(buildCsTechWorkspaceCard(sess, isEn), cardLayoutParams());
+        }
+        if (StaffConfig.ROLE_ACCOUNTANT.equals(sess.role) || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
+            body.addView(buildAccountingWorkspaceCard(sess, isEn), cardLayoutParams());
+        }
+
+        body.addView(buildSessionSecurityFooterCard(sess, isEn), cardLayoutParams());
+
+        root.addView(body);
+        scroll.addView(root);
+        setContentView(scroll);
+
+        refreshOtaCheckButtonState();
+    }
+
+    private LinearLayout.LayoutParams cardLayoutParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(13);
+        return lp;
+    }
+
+    private View buildTopHeader(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(COLOR_NAVY);
+        header.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvRolePill = new TextView(this);
+        String modeLabel = sess.offlineDemoMode
+                ? (isEn ? " · TEST" : " · KIỂM THỬ")
+                : (isEn ? " · LIVE" : " · TRỰC TUYẾN");
+        tvRolePill.setText("👤 " + StaffConfig.getRoleShortBadge(sess.role, isEn) + modeLabel);
+        tvRolePill.setTextColor(Color.WHITE);
+        tvRolePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tvRolePill.setTypeface(Typeface.DEFAULT_BOLD);
+        tvRolePill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tvRolePill.setBackground(roundedBox(Color.parseColor("#185F7F"), 8, COLOR_GOLD, 1));
+        topRow.addView(tvRolePill);
+
+        View spacer = new View(this);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+
+        Button btnLang = createHeaderActionBtn(isEn ? "🌐 VI" : "🌐 EN");
+        btnLang.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                StaffConfig.setAppLang(MainActivity.this, isEn ? "vi" : "en");
+                rebuildWorkspaceUi();
+            }
+        });
+        topRow.addView(btnLang);
+
+        Button btnOtaCfg = createHeaderActionBtn("⚙️ OTA");
+        LinearLayout.LayoutParams lpCfg = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lpCfg.leftMargin = dp(6);
+        btnOtaCfg.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showOtaServerAndKeyDialog(isEn);
+            }
+        });
+        topRow.addView(btnOtaCfg, lpCfg);
+
+        Button btnLock = createHeaderActionBtn(isEn ? "🔒 Lock" : "🔒 Khóa");
+        LinearLayout.LayoutParams lpLock = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lpLock.leftMargin = dp(6);
+        btnLock.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SecureSessionStore.lockImmediately(MainActivity.this);
+                redirectToAuth(true, null);
+            }
+        });
+        topRow.addView(btnLock, lpLock);
+
+        header.addView(topRow);
+
+        TextView tvEntityName = new TextView(this);
+        tvEntityName.setText(LegalInfo.getEntityDisplayName(sess.activeEntity));
+        tvEntityName.setTextColor(COLOR_GOLD);
+        tvEntityName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvEntityName.setTypeface(Typeface.DEFAULT_BOLD);
+        tvEntityName.setPadding(0, dp(10), 0, dp(2));
+        header.addView(tvEntityName);
+
+        TextView tvStaffName = new TextView(this);
+        tvStaffName.setText(sess.fullName + "  (" + sess.account + ")");
+        tvStaffName.setTextColor(Color.WHITE);
+        tvStaffName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tvStaffName.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(tvStaffName);
+
+        OtaUpdateManager.OtaReleaseInfo avail = OtaUpdateManager.getCachedAvailableRelease(this);
+        String verLine = "v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · "
+                + SecureSessionStore.getOrCreateDeviceInstallId(this);
+        if (avail != null) {
+            verLine += isEn
+                    ? ("  |  🔔 NEW OTA v" + avail.semVer)
+                    : ("  |  🔔 CÓ BẢN MỚI v" + avail.semVer);
+        }
+        TextView tvSub = new TextView(this);
+        tvSub.setText(verLine);
+        tvSub.setTextColor(avail != null ? Color.parseColor("#6EE7B7") : Color.parseColor("#CBE4EE"));
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tvSub.setPadding(0, dp(3), 0, 0);
+        header.addView(tvSub);
+
+        return header;
+    }
+
+    private Button createHeaderActionBtn(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setPadding(dp(9), dp(2), dp(9), dp(2));
+        b.setMinimumHeight(dp(32));
+        b.setMinHeight(dp(32));
+        b.setBackground(roundedBox(Color.parseColor("#1D6484"), 8, Color.parseColor("#549BB8"), 1));
+        return b;
+    }
+
+    // =========================================================================
+    // Card 1: Dual Legal Entity Switcher (An Nguyen <-> Nam Thanh)
+    // =========================================================================
+    private View buildEntityWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+
+        TextView tvTitle = createSectionTitle(isEn
+                ? "🏢 Active Legal Entity Workspace"
+                : "🏢 Không gian Pháp nhân Đang làm việc");
+        card.addView(tvTitle);
+
+        LinearLayout toggleRow = new LinearLayout(this);
+        toggleRow.setOrientation(LinearLayout.HORIZONTAL);
+        toggleRow.setPadding(0, dp(8), 0, dp(10));
+
+        boolean isAnActive = LegalInfo.ENTITY_CODE_AN_NGUYEN.equals(sess.activeEntity);
+        boolean canAn = sess.canAccessEntity(LegalInfo.ENTITY_CODE_AN_NGUYEN);
+        boolean canNt = sess.canAccessEntity(LegalInfo.ENTITY_CODE_NAM_THANH);
+
+        Button btnAn = createEntityToggleBtn("An Nguyên · 0317818605", isAnActive, canAn);
+        Button btnNt = createEntityToggleBtn("Nam Thanh · 0318438162", !isAnActive, canNt);
+
+        btnAn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!sess.canAccessEntity(LegalInfo.ENTITY_CODE_AN_NGUYEN)) {
+                    Toast.makeText(MainActivity.this,
+                            isEn ? "Account not assigned to An Nguyen workspace."
+                                    : "Tài khoản chưa được cấp quyền không gian An Nguyên.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                SecureSessionStore.updateActiveEntity(MainActivity.this, LegalInfo.ENTITY_CODE_AN_NGUYEN);
+                rebuildWorkspaceUi();
+            }
+        });
+
+        btnNt.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!sess.canAccessEntity(LegalInfo.ENTITY_CODE_NAM_THANH)) {
+                    Toast.makeText(MainActivity.this,
+                            isEn ? "Account not assigned to Nam Thanh workspace."
+                                    : "Tài khoản chưa được cấp quyền không gian Nam Thanh.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                SecureSessionStore.updateActiveEntity(MainActivity.this, LegalInfo.ENTITY_CODE_NAM_THANH);
+                rebuildWorkspaceUi();
+            }
+        });
+
+        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lpLeft.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        toggleRow.addView(btnAn, lpLeft);
+        toggleRow.addView(btnNt, lpRight);
+        card.addView(toggleRow);
+
+        final boolean anSelected = isAnActive;
+        final String fullCorpName = LegalInfo.getEntityDisplayName(sess.activeEntity);
+        final String taxId = LegalInfo.getEntityTaxId(sess.activeEntity);
+        final String regAddr = anSelected ? LegalInfo.AN_REGISTERED_ADDRESS : LegalInfo.NT_REGISTERED_ADDRESS;
+        final String bankLine = LegalInfo.getEntityBankSummary(sess.activeEntity);
+        final String invEmail = anSelected ? LegalInfo.AN_EMAIL_INVOICE : LegalInfo.NT_EMAIL_INVOICE;
+
+        TextView tvSummary = new TextView(this);
+        tvSummary.setTextColor(COLOR_TEXT_DARK);
+        tvSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvSummary.setBackground(roundedBox(Color.parseColor("#F3F8FA"), 10, Color.parseColor("#D0E1E9"), 1));
+        tvSummary.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tvSummary.setText("• " + fullCorpName
+                + "\n• MST: " + taxId + "  |  Email HĐ: " + invEmail
+                + "\n• " + (isEn ? "Address: " : "Địa chỉ thuế: ") + regAddr
+                + "\n• " + (isEn ? "Bank: " : "Ngân hàng: ") + bankLine);
+        card.addView(tvSummary);
+
+        Button btnCopyCorp = createSecondaryActionBtn(isEn
+                ? "📋 Copy Billing & Bank Info for Customer (Zalo/Email)"
+                : "📋 Chép TT Xuất Hóa đơn & Số TK gửi khách (Zalo/Email)");
+        LinearLayout.LayoutParams lpCopy = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lpCopy.topMargin = dp(9);
+        btnCopyCorp.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String clipText = fullCorpName
+                        + "\nMã số thuế: " + taxId
+                        + "\nĐịa chỉ: " + regAddr
+                        + "\nTài khoản: " + bankLine
+                        + "\nEmail hóa đơn: " + invEmail;
+                copyToClipboard("AnNguyen_Legal_Info", clipText,
+                        isEn ? "Copied corporate & bank details!" : "Đã sao chép thông tin pháp nhân & số tài khoản!");
+            }
+        });
+        card.addView(btnCopyCorp, lpCopy);
+
+        return card;
+    }
+
+    private Button createEntityToggleBtn(String text, boolean active, boolean allowed) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setPadding(dp(6), dp(2), dp(6), dp(2));
+        if (active) {
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setBackground(roundedBox(COLOR_NAVY, 9, COLOR_GOLD, 2));
+        } else if (allowed) {
+            b.setTextColor(COLOR_TEXT_DARK);
+            b.setTypeface(Typeface.DEFAULT);
+            b.setBackground(roundedBox(Color.parseColor("#F5F8FA"), 9, Color.parseColor("#C4D4DC"), 1));
+        } else {
+            b.setTextColor(Color.parseColor("#9AAAB2"));
+            b.setBackground(roundedBox(Color.parseColor("#F1F3F5"), 9, Color.parseColor("#DCE2E6"), 1));
+        }
+        return b;
+    }
+
+    // =========================================================================
+    // Card 2: OTA Software Update Center (ANMAPK1 RSA-2048 + Progressive Timer)
+    // =========================================================================
+    private View buildOtaUpdateCenterCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvTitle = createSectionTitle(isEn
+                ? "🚀 OTA Update Center (ANMAPK1)"
+                : "🚀 Trung tâm Cập nhật OTA (ANMAPK1)");
+        headerRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
+        TextView tvVerBadge = new TextView(this);
+        tvVerBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tvVerBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        tvVerBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        if (cachedRel != null) {
+            tvVerBadge.setText(cachedRel.isMandatory
+                    ? (isEn ? "MANDATORY v" + cachedRel.semVer : "BẮT BUỘC v" + cachedRel.semVer)
+                    : (isEn ? "NEW v" + cachedRel.semVer : "MỚI v" + cachedRel.semVer));
+            tvVerBadge.setTextColor(cachedRel.isMandatory ? COLOR_DANGER : COLOR_SUCCESS);
+            tvVerBadge.setBackground(roundedBox(
+                    cachedRel.isMandatory ? Color.parseColor("#FEE4E2") : Color.parseColor("#DCFAE6"),
+                    8,
+                    cachedRel.isMandatory ? Color.parseColor("#FDA29B") : Color.parseColor("#75E0A7"),
+                    1
+            ));
+        } else {
+            tvVerBadge.setText("v" + StaffConfig.APP_SEMVER + " · B" + StaffConfig.APP_VERSION_CODE);
+            tvVerBadge.setTextColor(COLOR_TEAL);
+            tvVerBadge.setBackground(roundedBox(Color.parseColor("#E8F5F8"), 8, Color.parseColor("#A4D7E1"), 1));
+        }
+        headerRow.addView(tvVerBadge);
+        card.addView(headerRow);
+
+        boolean canInstall = OtaUpdateManager.canInstallPackagesNow(this);
+        OtaUpdateManager.CooldownStatus cd = OtaUpdateManager.getCooldownStatus(this);
+
+        tvOtaMetaLine = new TextView(this);
+        tvOtaMetaLine.setTextColor(COLOR_TEXT_MUTED);
+        tvOtaMetaLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvOtaMetaLine.setPadding(0, dp(6), 0, dp(8));
+        tvOtaMetaLine.setText((isEn
+                ? "Channel: " + StaffConfig.OTA_RELEASE_CHANNEL
+                  + "  |  Last check: " + OtaUpdateManager.getLastCheckTimeDisplay(this, true)
+                  + "\nManual quota today: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
+                  + "  |  Install permission: " + (canInstall ? "✓ Ready" : "⚠ Grant on install")
+                : "Kênh riêng: " + StaffConfig.OTA_RELEASE_CHANNEL
+                  + "  |  Kiểm tra gần nhất: " + OtaUpdateManager.getLastCheckTimeDisplay(this, false)
+                  + "\nLượt kiểm tra hôm nay: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
+                  + "  |  Quyền cài nội bộ: " + (canInstall ? "✓ Sẵn sàng" : "⚠ Cấp 1 lần khi cài")));
+        card.addView(tvOtaMetaLine);
+
+        tvOtaStatusMessage = new TextView(this);
+        tvOtaStatusMessage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvOtaStatusMessage.setPadding(dp(11), dp(9), dp(11), dp(9));
+        tvOtaStatusMessage.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lpStatus = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpStatus.bottomMargin = dp(8);
+        card.addView(tvOtaStatusMessage, lpStatus);
+
+        final File readyApk = OtaUpdateManager.getReadyToInstallStagedApk(this);
+        if (readyApk != null) {
+            String readyVer = OtaUpdateManager.getReadyStagedSemVer(this);
+            Button btnResumeInstall = createPrimaryBtn(
+                    isEn ? ("📦 INSTALL VERIFIED APK v" + readyVer + " NOW")
+                            : ("📦 CÀI ĐẶT NGAY GÓI APK v" + readyVer + " (ĐÃ XÁC THỰC ANMAPK1)"),
+                    COLOR_SUCCESS
+            );
+            LinearLayout.LayoutParams lpRes = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+            lpRes.bottomMargin = dp(10);
+            btnResumeInstall.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    launchStagedApkInstaller(readyApk, isEn);
+                }
+            });
+            card.addView(btnResumeInstall, lpRes);
+        }
+
+        if (cachedRel != null) {
+            card.addView(buildAvailableReleaseBox(cachedRel, sess, isEn));
+        }
+
+        btnManualCheckOta = createPrimaryBtn(
+                isEn ? "🔄 Check for OTA Update" : "🔄 Kiểm tra cập nhật OTA",
+                COLOR_TEAL
+        );
+        btnManualCheckOta.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                executeOtaCheck(true);
+            }
+        });
+        card.addView(btnManualCheckOta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+
+        LinearLayout subBtnRow = new LinearLayout(this);
+        subBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        subBtnRow.setPadding(0, dp(8), 0, 0);
+
+        Button btnDiag = createSecondaryActionBtn(isEn ? "🔍 ANMAPK1 Self-Check" : "🔍 Chẩn đoán ANMAPK1");
+        btnDiag.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(isEn ? "OTA Cryptographic Diagnostics" : "Chẩn đoán Ký số OTA (ANMAPK1)")
+                        .setMessage(OtaUpdateManager.buildDiagnosticSummary(MainActivity.this, isEn))
+                        .setPositiveButton("OK", null)
+                        .setNeutralButton(isEn ? "Grant Install Perm" : "Mở quyền Cài APK",
+                                new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        OtaUpdateManager.openUnknownSourcesSettings(MainActivity.this);
+                                    }
+                                })
+                        .show();
+            }
+        });
+
+        Button btnServerCfg = createSecondaryActionBtn(isEn ? "⚙️ Server & RSA Key" : "⚙️ Máy chủ & Khóa RSA");
+        btnServerCfg.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showOtaServerAndKeyDialog(isEn);
+            }
+        });
+
+        LinearLayout.LayoutParams lpHalfLeft = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lpHalfLeft.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpHalfRight = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        subBtnRow.addView(btnDiag, lpHalfLeft);
+        subBtnRow.addView(btnServerCfg, lpHalfRight);
+        card.addView(subBtnRow);
+
+        return card;
+    }
+
+    private View buildAvailableReleaseBox(
+            final OtaUpdateManager.OtaReleaseInfo rel,
+            final SecureSessionStore.StaffSession sess,
+            final boolean isEn) {
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundedBox(
+                rel.isMandatory ? Color.parseColor("#FFF4ED") : Color.parseColor("#ECFDF3"),
+                11,
+                rel.isMandatory ? Color.parseColor("#FDBA74") : Color.parseColor("#6CE9A6"),
+                1
+        ));
+        box.setPadding(dp(12), dp(11), dp(12), dp(12));
+        LinearLayout.LayoutParams lpBox = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBox.bottomMargin = dp(10);
+        box.setLayoutParams(lpBox);
+
+        TextView tvHead = new TextView(this);
+        String policyTag = rel.isMandatory
+                ? (isEn ? "[MANDATORY SECURITY UPDATE]" : "[BẢN CẬP NHẬT BẮT BUỘC]")
+                : (isEn ? "[OPTIONAL UPDATE]" : "[BẢN NÂNG CẤP TÙY CHỌN]");
+        tvHead.setText(policyTag + "  v" + rel.semVer + " (Build " + rel.versionCode + " · " + rel.formatFileSize() + ")");
+        tvHead.setTextColor(rel.isMandatory ? COLOR_WARN : COLOR_SUCCESS);
+        tvHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tvHead.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(tvHead);
+
+        TextView tvNotes = new TextView(this);
+        String shaShort = rel.sha256HexUpper.length() >= 16
+                ? (rel.sha256HexUpper.substring(0, 16) + "...")
+                : rel.sha256HexUpper;
+        tvNotes.setText(rel.getLocalizedNotes(isEn)
+                + "\nSHA-256: " + shaShort + " · RSA-2048 ANMAPK1");
+        tvNotes.setTextColor(COLOR_TEXT_DARK);
+        tvNotes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvNotes.setPadding(0, dp(6), 0, dp(8));
+        box.addView(tvNotes);
+
+        otaDownloadBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        otaDownloadBar.setMax(100);
+        otaDownloadBar.setProgress(0);
+        otaDownloadBar.setVisibility(otaDownloadInFlight ? View.VISIBLE : View.GONE);
+        box.addView(otaDownloadBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        tvOtaProgressLabel = new TextView(this);
+        tvOtaProgressLabel.setTextColor(COLOR_TEXT_MUTED);
+        tvOtaProgressLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvOtaProgressLabel.setPadding(0, dp(4), 0, dp(6));
+        tvOtaProgressLabel.setVisibility(otaDownloadInFlight ? View.VISIBLE : View.GONE);
+        box.addView(tvOtaProgressLabel);
+
+        btnDownloadInstallOta = createPrimaryBtn(
+                isEn ? ("⬇️ Download & Verify v" + rel.semVer + " (ANMAPK1)")
+                        : ("⬇️ Tải, Xác thực RSA-2048 & Cài đặt v" + rel.semVer),
+                rel.isMandatory ? COLOR_WARN : COLOR_NAVY
+        );
+        btnDownloadInstallOta.setEnabled(!otaDownloadInFlight);
+        btnDownloadInstallOta.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startOtaDownloadAndInstall(rel, sess, null, null, null);
+            }
+        });
+        box.addView(btnDownloadInstallOta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+
+        return box;
+    }
+
+    private void refreshOtaCheckButtonState() {
+        if (btnManualCheckOta == null) {
+            return;
+        }
+        boolean isEn = StaffConfig.isEnglish(this);
+        if (otaCheckInFlight) {
+            btnManualCheckOta.setEnabled(false);
+            btnManualCheckOta.setText(isEn ? "⏳ Checking Staff_Apk_Releases..." : "⏳ Đang kiểm tra kênh Staff_Apk_Releases...");
+            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#6B8A99"), 10, Color.parseColor("#6B8A99"), 0));
+            return;
+        }
+
+        OtaUpdateManager.CooldownStatus cd = OtaUpdateManager.getCooldownStatus(this);
+        if (cd.dailyLimitReached) {
+            btnManualCheckOta.setEnabled(false);
+            btnManualCheckOta.setText(isEn
+                    ? "🔒 Daily Manual Check Limit Reached (10/10)"
+                    : "🔒 Đã dùng hết 10/10 lượt bấm kiểm tra hôm nay");
+            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#7A8C95"), 10, Color.parseColor("#7A8C95"), 0));
+            return;
+        }
+
+        if (!cd.canManualCheckNow) {
+            btnManualCheckOta.setEnabled(false);
+            btnManualCheckOta.setText((isEn
+                    ? "⏳ Next Manual Check in " + cd.formatRemainingMmSs() + " (" + cd.manualChecksUsedToday + "/10)"
+                    : "⏳ Chờ " + cd.formatRemainingMmSs() + " để kiểm tra lại (" + cd.manualChecksUsedToday + "/10)"));
+            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#5C7B8A"), 10, Color.parseColor("#5C7B8A"), 0));
+            return;
+        }
+
+        btnManualCheckOta.setEnabled(true);
+        btnManualCheckOta.setText(isEn
+                ? ("🔄 Check for OTA Update (" + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay + ")")
+                : ("🔄 Kiểm tra cập nhật OTA (" + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay + ")"));
+        btnManualCheckOta.setBackground(roundedBox(COLOR_TEAL, 10, COLOR_TEAL, 0));
+    }
+
+    private void showOtaInlineBanner(String text, boolean isError) {
+        if (tvOtaStatusMessage == null) {
+            return;
+        }
+        tvOtaStatusMessage.setText(text);
+        tvOtaStatusMessage.setTextColor(isError ? COLOR_DANGER : COLOR_SUCCESS);
+        tvOtaStatusMessage.setBackground(roundedBox(
+                isError ? Color.parseColor("#FEE4E2") : Color.parseColor("#DCFAE6"),
+                9,
+                isError ? Color.parseColor("#FDA29B") : Color.parseColor("#75E0A7"),
+                1
+        ));
+        tvOtaStatusMessage.setVisibility(View.VISIBLE);
+    }
+
+    private void executeOtaCheck(final boolean isManualPress) {
+        if (otaCheckInFlight || otaDownloadInFlight) {
+            return;
+        }
+        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+        final boolean isEn = StaffConfig.isEnglish(this);
+        otaCheckInFlight = true;
+        refreshOtaCheckButtonState();
+
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final OtaUpdateManager.CheckResult res =
+                        OtaUpdateManager.checkForUpdate(MainActivity.this, sess, isManualPress, isEn);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        otaCheckInFlight = false;
+                        if (isFinishing()) {
+                            return;
+                        }
+                        if (res.sessionRevoked) {
+                            SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                            redirectToAuth(false, res.message);
+                            return;
+                        }
+
+                        rebuildWorkspaceUi();
+                        if (isManualPress || res.updateAvailable) {
+                            showOtaInlineBanner(res.message, !res.ok && !res.cooldownBlocked);
+                        }
+
+                        if (res.updateAvailable && res.releaseInfo != null && res.releaseInfo.isMandatory) {
+                            showMandatoryUpdateModal(res.releaseInfo);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void startOtaDownloadAndInstall(
+            final OtaUpdateManager.OtaReleaseInfo release,
+            final SecureSessionStore.StaffSession sess,
+            final ProgressBar modalProgress,
+            final TextView modalProgressText,
+            final Button modalActionBtn) {
+
+        if (otaDownloadInFlight || release == null) {
+            return;
+        }
+        final boolean isEn = StaffConfig.isEnglish(this);
+        otaDownloadInFlight = true;
+
+        if (otaDownloadBar != null) {
+            otaDownloadBar.setProgress(0);
+            otaDownloadBar.setVisibility(View.VISIBLE);
+        }
+        if (tvOtaProgressLabel != null) {
+            tvOtaProgressLabel.setText(isEn ? "Starting secure OTA download..." : "Đang khởi tạo tải gói OTA bảo mật...");
+            tvOtaProgressLabel.setVisibility(View.VISIBLE);
+        }
+        if (btnDownloadInstallOta != null) {
+            btnDownloadInstallOta.setEnabled(false);
+        }
+        if (modalProgress != null) {
+            modalProgress.setProgress(0);
+            modalProgress.setVisibility(View.VISIBLE);
+        }
+        if (modalActionBtn != null) {
+            modalActionBtn.setEnabled(false);
+        }
+
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final OtaUpdateManager.DownloadResult dl = OtaUpdateManager.downloadAndVerifyRelease(
+                        MainActivity.this,
+                        release,
+                        sess,
+                        isEn,
+                        new OtaUpdateManager.DownloadProgressListener() {
+                            @Override
+                            public void onProgress(final long downloadedBytes, final long totalBytes, final int percent, final String stageLabel) {
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (isFinishing()) {
+                                            return;
+                                        }
+                                        String label = percent + "% — " + stageLabel;
+                                        if (otaDownloadBar != null) {
+                                            otaDownloadBar.setVisibility(View.VISIBLE);
+                                            otaDownloadBar.setProgress(percent);
+                                        }
+                                        if (tvOtaProgressLabel != null) {
+                                            tvOtaProgressLabel.setVisibility(View.VISIBLE);
+                                            tvOtaProgressLabel.setText(label);
+                                        }
+                                        if (modalProgress != null) {
+                                            modalProgress.setProgress(percent);
+                                        }
+                                        if (modalProgressText != null) {
+                                            modalProgressText.setText(label);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                );
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        otaDownloadInFlight = false;
+                        if (isFinishing()) {
+                            return;
+                        }
+                        if (btnDownloadInstallOta != null) {
+                            btnDownloadInstallOta.setEnabled(true);
+                        }
+                        if (modalActionBtn != null) {
+                            modalActionBtn.setEnabled(true);
+                        }
+
+                        if (dl.sessionRevoked) {
+                            SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                            redirectToAuth(false, dl.message);
+                            return;
+                        }
+
+                        if (!dl.ok || dl.verifiedApkFile == null) {
+                            showOtaInlineBanner(dl.message, true);
+                            if (modalProgressText != null) {
+                                modalProgressText.setText("❌ " + dl.message);
+                            }
+                            return;
+                        }
+
+                        showOtaInlineBanner(dl.message, false);
+                        launchStagedApkInstaller(dl.verifiedApkFile, isEn);
+                    }
+                });
+            }
+        });
+    }
+
+    private void launchStagedApkInstaller(File verifiedApkFile, boolean isEn) {
+        try {
+            boolean launched = OtaUpdateManager.triggerInstallOrRequestPermission(this, verifiedApkFile);
+            if (!launched) {
+                Toast.makeText(
+                        this,
+                        isEn ? "Please toggle 'Allow from this source' once, then return to tap Install."
+                                : "Hãy gạt bật 'Cho phép từ nguồn này' 1 lần, sau đó bấm Quay lại để cài ngay.",
+                        Toast.LENGTH_LONG
+                ).show();
+            }
+        } catch (IOException ioEx) {
+            showOtaInlineBanner((isEn ? "Installer launch error: " : "Lỗi mở trình cài đặt APK: ") + ioEx.getMessage(), true);
+        }
+    }
+
+    private void showMandatoryUpdateModal(final OtaUpdateManager.OtaReleaseInfo release) {
+        if (release == null || isFinishing()) {
+            return;
+        }
+        if (activeMandatoryDialog != null && activeMandatoryDialog.isShowing()) {
+            return;
+        }
+        final boolean isEn = StaffConfig.isEnglish(this);
+        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(14), dp(18), dp(12));
+
+        TextView tvBody = new TextView(this);
+        tvBody.setTextColor(COLOR_TEXT_DARK);
+        tvBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tvBody.setText((isEn
+                ? "An Nguyen Management published a MANDATORY update v" + release.semVer
+                  + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nRelease Notes:\n"
+                : "Ban Giám đốc An Nguyên đã phát hành BẢN CẬP NHẬT BẮT BUỘC v" + release.semVer
+                  + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nNội dung nâng cấp:\n")
+                + release.getLocalizedNotes(isEn));
+        box.addView(tvBody);
+
+        final ProgressBar modalBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        modalBar.setMax(100);
+        modalBar.setProgress(0);
+        LinearLayout.LayoutParams lpBar = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBar.topMargin = dp(12);
+        box.addView(modalBar, lpBar);
+
+        final TextView tvModalProg = new TextView(this);
+        tvModalProg.setTextColor(COLOR_TEXT_MUTED);
+        tvModalProg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvModalProg.setPadding(0, dp(4), 0, dp(10));
+        tvModalProg.setText(isEn
+                ? "SHA-256 + RSA-2048 (ANMAPK1) verified before install."
+                : "Tự động đối chiếu SHA-256 + chữ ký RSA-2048 (ANMAPK1) trước khi cài đè.");
+        box.addView(tvModalProg);
+
+        final Button btnNow = createPrimaryBtn(
+                isEn ? ("⬇️ UPDATE NOW TO v" + release.semVer) : ("⬇️ TẢI & CẬP NHẬT NGAY LÊN v" + release.semVer),
+                COLOR_WARN
+        );
+        btnNow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                File ready = OtaUpdateManager.getReadyToInstallStagedApk(MainActivity.this);
+                if (ready != null) {
+                    launchStagedApkInstaller(ready, isEn);
+                } else {
+                    startOtaDownloadAndInstall(release, sess, modalBar, tvModalProg, btnNow);
+                }
+            }
+        });
+        box.addView(btnNow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        Button btnEmergency = createSecondaryActionBtn(
+                isEn ? "⚙️ Server Settings / Sign Out" : "⚙️ Cấu hình Máy chủ / Đăng xuất"
+        );
+        LinearLayout.LayoutParams lpEm = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        lpEm.topMargin = dp(8);
+        btnEmergency.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showOtaServerAndKeyDialog(isEn);
+            }
+        });
+        box.addView(btnEmergency, lpEm);
+
+        activeMandatoryDialog = new AlertDialog.Builder(this)
+                .setTitle(isEn ? "⚠️ Mandatory Software Update" : "⚠️ Yêu cầu Cập nhật Phần mềm Bắt buộc")
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        activeMandatoryDialog.show();
+    }
+
+    // =========================================================================
+    // Role-Based Workspace Cards (Ready for Stage 2 v1.1.0 & Stage 3 v1.2.0)
+    // =========================================================================
+    private View buildManagerExecutiveCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+        card.addView(createSectionTitle(isEn
+                ? "👔 Executive & Remote Signing Desk (Manager / Director)"
+                : "👔 Bàn Điều hành & Ký duyệt từ xa (Quản lý / Giám đốc)"));
+
+        card.addView(createModuleTile(
+                isEn ? "📥 Pending To-Do Approval Inbox" : "📥 Hộp việc chờ phê duyệt (To-Do Inbox)",
+                isEn ? "Review escalated license, warranty PC swap & urgent billing requests from staff."
+                        : "Tổng hợp hồ sơ đề nghị cấp phép, đổi máy bảo hành và nghiệp vụ gấp nhân viên trình lên.",
+                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn
+        ));
+
+        card.addView(createModuleTile(
+                isEn ? "📊 Dual-Entity Cashflow & Receivables (An Nguyen + Nam Thanh)"
+                        : "📊 Tổng quan Dòng tiền & Công nợ 2 Pháp nhân (An Nguyên + Nam Thanh)",
+                isEn ? "Consolidated daily ACB / MB Bank inflow & KCT invoice summary across both entities."
+                        : "Theo dõi nhanh doanh thu báo Có ACB / MB Bank và đối soát liên công ty ngay tại nhà.",
+                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn
+        ));
+
+        card.addView(createModuleTile(
+                isEn ? "✍️ 1-Tap ANM4 Remote Signing (Issue / Replace PC / Revoke)"
+                        : "✍️ Ký duyệt 1 chạm Cấp License ANM4 / Đổi PC / Thu hồi Key",
+                isEn ? "Authorize RSA-2048 ANM4 licenses remotely using Manager Signing PIN."
+                        : "Nhập Mã PIN Ký số ANM4 trên điện thoại để phê duyệt cấp phép từ xa ngoài giờ hành chính.",
+                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn
+        ));
+        return card;
+    }
+
+    private View buildCsTechWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+        card.addView(createSectionTitle(isEn
+                ? "🛠️ Sales, Customer Support & Technical Desk"
+                : "🛠️ Phân khu Kinh doanh · CSKH · Kỹ thuật tại nhà"));
+
+        card.addView(createModuleTile(
+                isEn ? "📋 License Queue (Requests_Queue) & ANM-... Lookup"
+                        : "📋 Hàng đợi Yêu cầu Bản quyền (Requests_Queue) & Mã máy ANM-...",
+                isEn ? "Check activation status, trial expiry, BASIC/PRO1/PRO2 tier & submit notes for Manager approval."
+                        : "Tra trạng thái kích hoạt mã thiết bị ANM-..., hạn dùng thử, gói BASIC/PRO1/PRO2 và trình Quản lý duyệt.",
+                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+                isEn
+        ));
+
+        card.addView(createModuleTile(
+                isEn ? "🏥 Multi-Seat Batch Contracts & Hardware Serial Warranty"
+                        : "🏥 Kiểm tra Số suất Hợp đồng Lô & Sổ Bảo hành Serial Thiết bị",
+                isEn ? "Inspect remaining hospital batch seats & medical equipment serial warranty dates."
+                        : "Xem số máy còn lại của Mã Hợp đồng Lô chuỗi/bệnh viện và tra hạn bảo hành tem Serial.",
+                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+                isEn
+        ));
+
+        card.addView(createModuleTile(
+                isEn ? "📸 Snap Handover / Serial Voucher Straight to Google Drive"
+                        : "📸 Chụp Biên bản Bàn giao / Tem Serial đẩy thẳng Google Drive",
+                isEn ? "Auto-routes photos from phone camera into Entity -> Year -> Customer folder on Drive."
+                        : "Chụp ảnh chứng từ từ điện thoại lưu tự động vào đúng cây thư mục Công ty ➔ Năm ➔ Khách hàng.",
+                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+                isEn
+        ));
+
+        Button btnQuickTechGuide = createSecondaryActionBtn(isEn
+                ? "💬 Copy Customer Hardware-ID Guide for Zalo"
+                : "💬 Chép mẫu hướng dẫn Khách gửi Mã thiết bị ANM-... (Zalo)");
+        LinearLayout.LayoutParams lpBtn = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lpBtn.topMargin = dp(8);
+        btnQuickTechGuide.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String msg = "Kính gửi Quý Bác sĩ / Phòng khám,\n"
+                        + "Để bộ phận Kỹ thuật " + LegalInfo.AN_COMPANY_NAME_VI + " kích hoạt / nâng cấp bản quyền nhanh từ xa, "
+                        + "Quý đơn vị vui lòng mở cửa sổ Kích hoạt Bản quyền Phần mềm Bảng Thị Lực Số, chọn gói (BASIC / PRO1 / PRO2) "
+                        + "và bấm 'Gửi Email yêu cầu cấp phép' hoặc chụp gửi Mã thiết bị (ANM-XXXX-XXXX-XXXX) qua Zalo này.\n"
+                        + "Hotline kỹ thuật: " + LegalInfo.AN_HOTLINE + " — Trân trọng cảm ơn!";
+                copyToClipboard("AnNguyen_CS_Guide", msg,
+                        isEn ? "Copied customer support message!" : "Đã chép mẫu tin nhắn hỗ trợ kỹ thuật gửi Zalo!");
+            }
+        });
+        card.addView(btnQuickTechGuide, lpBtn);
+        return card;
+    }
+
+    private View buildAccountingWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+        card.addView(createSectionTitle(isEn
+                ? "🧾 Accounting, Bank Reconciliation & KCT E-Invoice Desk"
+                : "🧾 Phân khu Kế toán · Đối soát Ngân hàng & Hóa đơn KCT"));
+
+        card.addView(createModuleTile(
+                isEn ? "🏦 Real-Time ACB / MB Bank Credit Feed & Manual Match"
+                        : "🏦 Sổ Báo Có ACB / MB Bank Thời gian thực & Khớp lệnh Thủ công",
+                isEn ? "Monitor incoming transfers and reconcile VietQR payments with missing syntax from home."
+                        : "Xem giao dịch báo Có mới và xử lý khớp lệnh các ca khách chuyển khoản sai cú pháp VietQR.",
+                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn
+        ));
+
+        card.addView(createModuleTile(
+                isEn ? "📒 Tax_Ledger_KCT Audit & Push Draft to einvoice.com.vn"
+                        : "📒 Đối chiếu Sổ Tax_Ledger_KCT & Đẩy Hóa đơn nháp einvoice.com.vn",
+                isEn ? "Verify non-VAT software license entries (KCT) and push draft e-invoices remotely."
+                        : "Kiểm tra sổ doanh thu phần mềm Không chịu thuế GTGT (KCT) và phát hành hóa đơn nháp từ điện thoại.",
+                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn
+        ));
+
+        Button btnCopyPayGuide = createSecondaryActionBtn(isEn
+                ? "💳 Copy Payment Transfer Instruction (" + LegalInfo.getEntityShortName(sess.activeEntity) + ")"
+                : "💳 Chép hướng dẫn Chuyển khoản chuẩn (" + LegalInfo.getEntityShortName(sess.activeEntity) + ")");
+        LinearLayout.LayoutParams lpPay = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lpPay.topMargin = dp(8);
+        btnCopyPayGuide.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String corp = LegalInfo.getEntityDisplayName(sess.activeEntity);
+                String bank = LegalInfo.getEntityBankSummary(sess.activeEntity);
+                String msg = "THÔNG TIN THANH TOÁN CHUYỂN KHOẢN:\n"
+                        + "• Đơn vị thụ hưởng: " + corp + "\n"
+                        + "• Tài khoản ngân hàng: " + bank + "\n"
+                        + "• Nội dung chuyển khoản: [Mã thiết bị ANM-... hoặc Tên Phòng khám] thanh toan phan mem";
+                copyToClipboard("AnNguyen_Payment_Info", msg,
+                        isEn ? "Copied payment instruction!" : "Đã chép hướng dẫn chuyển khoản theo pháp nhân đang chọn!");
+            }
+        });
+        card.addView(btnCopyPayGuide, lpPay);
+        return card;
+    }
+
+    private View createModuleTile(
+            final String title,
+            final String subtitle,
+            final String stageBadge,
+            final boolean isEn) {
+
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setBackground(roundedBox(Color.parseColor("#F8FAFC"), 10, Color.parseColor("#DCE6EC"), 1));
+        tile.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        tile.setLayoutParams(lp);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvT = new TextView(this);
+        tvT.setText(title);
+        tvT.setTextColor(COLOR_NAVY);
+        tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tvT.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(tvT, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvBadge = new TextView(this);
+        tvBadge.setText(stageBadge);
+        tvBadge.setTextColor(COLOR_TEAL);
+        tvBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tvBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        tvBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        tvBadge.setBackground(roundedBox(Color.parseColor("#E6F4F7"), 6, Color.parseColor("#A3D6E0"), 1));
+        top.addView(tvBadge);
+
+        tile.addView(top);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(COLOR_TEXT_MUTED);
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tvSub.setPadding(0, dp(4), 0, 0);
+        tile.addView(tvSub);
+
+        tile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(title)
+                        .setMessage(subtitle + "\n\n"
+                                + (isEn ? "This module attaches seamlessly via OTA update (" + stageBadge + ") without reinstalling or losing your encrypted session."
+                                : "Mô-đun nghiệp vụ này sẽ tự động cập nhật đè qua kênh OTA (" + stageBadge + ") mà không cần gỡ ứng dụng hay đăng nhập lại."))
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        });
+
+        return tile;
+    }
+
+    // =========================================================================
+    // Card 5: Banking-Safe Security Info, Quick Lock & Sign Out
+    // =========================================================================
+    private View buildSessionSecurityFooterCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+        card.addView(createSectionTitle(isEn
+                ? "🛡️ Personal Phone Security & Session Control"
+                : "🛡️ An toàn Điện thoại Cá nhân & Điều khiển Phiên"));
+
+        TextView tvInfo = new TextView(this);
+        tvInfo.setTextColor(COLOR_TEXT_MUTED);
+        tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tvInfo.setPadding(0, dp(6), 0, dp(10));
+        tvInfo.setText(isEn
+                ? "• Banking-Safe RASP Clean: 0 Accessibility & 0 Screen-Overlay permissions.\n"
+                  + "• Auto-Lock after 5 minutes in background (unlocks via Fingerprint/Face or 6-digit PIN)."
+                : "• Tương thích App Ngân hàng: 0 quyền Trợ năng & 0 quyền Vẽ đè màn hình.\n"
+                  + "• Tự động khóa bảo vệ sau 5 phút chạy nền (mở lại bằng Vân tay/Khuôn mặt hoặc PIN 6 số).");
+        card.addView(tvInfo);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnLegal = createSecondaryActionBtn(isEn ? "📜 Corporate Info" : "📜 Pháp nhân & Bảo mật");
+        btnLegal.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(LegalInfo.AN_COMPANY_NAME_VI)
+                        .setMessage(LegalInfo.buildInternalNoticeText(isEn))
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        });
+
+        Button btnSignOut = new Button(this);
+        btnSignOut.setAllCaps(false);
+        btnSignOut.setText(isEn ? "🚪 Sign Out" : "🚪 Đăng xuất");
+        btnSignOut.setTextColor(COLOR_DANGER);
+        btnSignOut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnSignOut.setTypeface(Typeface.DEFAULT_BOLD);
+        btnSignOut.setBackground(roundedBox(Color.parseColor("#FEE4E2"), 9, Color.parseColor("#FDA29B"), 1));
+        btnSignOut.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(isEn ? "Sign Out Completely?" : "Đăng xuất hoàn toàn?")
+                        .setMessage(isEn
+                                ? "Clears hardware-encrypted session token and 6-digit Quick PIN from this device."
+                                : "Xóa mã phiên trong AndroidKeyStore và mã PIN 6 số trên điện thoại này.")
+                        .setPositiveButton(isEn ? "Sign Out" : "Đăng xuất", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                                redirectToAuth(false, null);
+                            }
+                        })
+                        .setNegativeButton(isEn ? "Cancel" : "Đóng", null)
+                        .show();
+            }
+        });
+
+        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, dp(40), 1.2f);
+        lpLeft.rightMargin = dp(8);
+        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(0, dp(40), 0.8f);
+        row.addView(btnLegal, lpLeft);
+        row.addView(btnSignOut, lpRight);
+        card.addView(row);
+
+        return card;
+    }
+
+    // =========================================================================
+    // Dialog: Relay Endpoint & RSA-2048 Public Key Configuration
+    // =========================================================================
+    private void showOtaServerAndKeyDialog(final boolean isEn) {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(8));
+
+        TextView tvStatus = new TextView(this);
+        tvStatus.setTextColor(COLOR_TEXT_MUTED);
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tvStatus.setText(StaffConfig.isUsingCustomRelayEndpoint(this)
+                ? (isEn ? "Endpoint: Using Custom HTTPS Relay URL" : "Máy chủ hiện tại: Đang dùng URL HTTPS tùy chỉnh")
+                : (isEn ? "Endpoint: Pre-embedded XOR An Nguyen WebScript" : "Máy chủ hiện tại: Cổng WebScript An Nguyên nhúng sẵn XOR"));
+        box.addView(tvStatus);
+
+        box.addView(createDialogLabel(isEn
+                ? "1. Custom Relay HTTPS URL (blank = embedded An Nguyen default):"
+                : "1. URL Google Apps Script HTTPS tùy chỉnh (để trống = mặc định An Nguyên):"));
+        final EditText etUrl = createDialogInput("https://...",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
+        if (StaffConfig.isUsingCustomRelayEndpoint(this)) {
+            etUrl.setText(StaffConfig.getActiveRelayUrl(this));
+        }
+        box.addView(etUrl);
+
+        box.addView(createDialogLabel(isEn
+                ? "2. Custom Relay Secret Token (blank = embedded token):"
+                : "2. Khóa Relay Secret Token (để trống = dùng khóa mặc định nhúng sẵn):"));
+        final EditText etToken = createDialogInput("X-Relay-Token",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
+        box.addView(etToken);
+
+        box.addView(createDialogLabel(isEn
+                ? "3. Custom RSA-2048 Public Key XML / PEM for ANMAPK1 (optional):"
+                : "3. Khóa công khai RSA-2048 (<RSAKeyValue> từ annguyen_public.xml hoặc PEM — để trống = mặc định):"));
+        final EditText etRsa = createDialogInput("<RSAKeyValue><Modulus>...</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
+        box.addView(etRsa);
+
+        sv.addView(box);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(isEn ? "⚙️ OTA Server & RSA-2048 Verifier" : "⚙️ Cấu hình Máy chủ OTA & Khóa RSA-2048")
+                .setView(sv)
+                .setPositiveButton(isEn ? "Save" : "Lưu cấu hình", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String u = etUrl.getText().toString().trim();
+                        String t = etToken.getText().toString().trim();
+                        String k = etRsa.getText().toString().trim();
+
+                        if (!u.isEmpty() && !u.startsWith("https://")) {
+                            Toast.makeText(MainActivity.this,
+                                    isEn ? "Relay URL must start with https://" : "URL Máy chủ bắt buộc bắt đầu bằng https://",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (!k.isEmpty()) {
+                            try {
+                                StaffConfig.parseRsaPublicKey(k);
+                            } catch (GeneralSecurityException ex) {
+                                Toast.makeText(MainActivity.this,
+                                        (isEn ? "Invalid RSA-2048 key: " : "Khóa RSA-2048 không hợp lệ: ") + ex.getMessage(),
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            StaffConfig.saveCustomRsaPublicKey(MainActivity.this, k);
+                        }
+                        StaffConfig.saveCustomRelayEndpoint(MainActivity.this, u, t);
+                        Toast.makeText(MainActivity.this,
+                                isEn ? "Saved OTA & Relay settings." : "Đã lưu cấu hình Máy chủ & Khóa xác thực OTA.",
+                                Toast.LENGTH_SHORT).show();
+                        rebuildWorkspaceUi();
+                    }
+                })
+                .setNeutralButton(isEn ? "Reset Default" : "Khôi phục mặc định", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        StaffConfig.resetToEmbeddedRelayEndpoint(MainActivity.this);
+                        StaffConfig.saveCustomRsaPublicKey(MainActivity.this, "");
+                        Toast.makeText(MainActivity.this,
+                                isEn ? "Restored embedded defaults." : "Đã khôi phục cổng WebScript & Khóa mặc định.",
+                                Toast.LENGTH_SHORT).show();
+                        rebuildWorkspaceUi();
+                    }
+                })
+                .setNegativeButton(isEn ? "Sign Out" : "Đăng xuất", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                        redirectToAuth(false, null);
+                    }
+                });
+        builder.show();
+    }
+
+    // =========================================================================
+    // Shared UI Helpers
+    // =========================================================================
+    private LinearLayout createCardContainer() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedBox(COLOR_CARD, 14, Color.parseColor("#D6E2E8"), 1));
+        card.setPadding(dp(15), dp(14), dp(15), dp(15));
+        return card;
+    }
+
+    private TextView createSectionTitle(String title) {
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextColor(COLOR_NAVY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private Button createPrimaryBtn(String label, int bgColor) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setPadding(dp(12), dp(4), dp(12), dp(4));
+        b.setBackground(roundedBox(bgColor, 10, bgColor, 0));
+        return b;
+    }
+
+    private Button createSecondaryActionBtn(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(COLOR_TEAL);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setPadding(dp(10), dp(2), dp(10), dp(2));
+        b.setBackground(roundedBox(Color.parseColor("#EBF6F8"), 9, Color.parseColor("#A7D8E2"), 1));
+        return b;
+    }
+
+    private TextView createDialogLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(COLOR_TEXT_DARK);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(10), 0, dp(4));
+        return tv;
+    }
+
+    private EditText createDialogInput(String hint, int inputType, boolean multiLine) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setInputType(inputType);
+        et.setSingleLine(!multiLine);
+        if (multiLine) {
+            et.setMinLines(2);
+            et.setMaxLines(4);
+            et.setGravity(Gravity.TOP | Gravity.START);
+        }
+        et.setTextColor(COLOR_TEXT_DARK);
+        et.setHintTextColor(Color.parseColor("#90A4AE"));
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        et.setPadding(dp(10), dp(8), dp(10), dp(8));
+        et.setBackground(roundedBox(Color.parseColor("#F8FAFC"), 8, Color.parseColor("#C5D5DC"), 1));
+        return et;
+    }
+
+    private void copyToClipboard(String label, String content, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, content));
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+        }
+    }
+}

@@ -1,0 +1,33 @@
+========================================================================
+THONG TIN GOI APK NHAN VIEN AN NGUYEN v1.0.0 (BUILD 1) — OTA MANIFEST
+========================================================================
+Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)
+Kenh phat hanh    : Staff_Apk_Releases
+Ten tep APK       : AnNguyen_Staff_v1.0.0.apk
+Package ID        : com.annguyen.staff
+VersionCode       : 1
+Phien ban SemVer  : 1.0.0
+Android MinSdk    : 26 (Android 8.0+ / TargetSdk 34)
+Thoi gian Build   : 2026-12-20 17:10:06 UTC
+Dung luong (Bytes): 176040
+Ma bam SHA-256    : 34185229C98CF4A2E8CF2D7F9DC661C9106FEC8CC9DC13B13B6700B7EEDE6E13
+Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|1|1.0.0|34185229C98CF4A2E8CF2D7F9DC661C9106FEC8CC9DC13B13B6700B7EEDE6E13|176040
+
+--- KIEM DINH AN TOAN DIEN THOAI CA NHAN (BANKING-SAFE RASP AUDIT) ---
+• Quyen Tro nang (BIND_ACCESSIBILITY_SERVICE) : KHONG SU DUNG (0)
+• Quyen Ve de man hinh (SYSTEM_ALERT_WINDOW)  : KHONG SU DUNG (0)
+• Quyen Ghi cai dat he thong (SECURE_SETTINGS): KHONG SU DUNG (0)
+• Ma hoa Phien lam viec                       : AndroidKeyStore AES-256-GCM + Biometric/PIN 6 so
+
+--- GHI CHU PHAT HANH MAU (TIENG VIET) ---
+• Bản khởi tạo chính thức v1.0.0 (Build 1) cho nhân viên An Nguyên & Nam Thanh làm việc tại nhà
+• Tương thích an toàn với ứng dụng Ngân hàng trên điện thoại cá nhân (0 quyền Trợ năng / Vẽ đè)
+• Mã hóa phiên AndroidKeyStore AES-256-GCM, mở khóa nhanh Vân tay/Khuôn mặt hoặc PIN 6 số
+• Tích hợp Trung tâm Cập nhật OTA ký số RSA-2048 (ANMAPK1) kèm bộ đếm chờ lũy tiến 5 + n×5 phút
+
+--- SAMPLE RELEASE NOTES (ENGLISH) ---
+• Official baseline v1.0.0 (Build 1) release for An Nguyen & Nam Thanh work-from-home staff
+• Banking-app friendly RASP-clean architecture (zero Accessibility or Screen-Overlay permissions)
+• Hardware-backed AndroidKeyStore AES-256-GCM session vault with Biometric / 6-digit Quick PIN
+• Built-in RSA-2048 signed OTA Update Center (ANMAPK1) with 5 + n×5 min progressive cooldown
+========================================================================
