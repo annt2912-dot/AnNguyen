@@ -17,7 +17,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 
 /**
- * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.4.0 Official - Build 6):
+ * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.5.0 Official - Build 7):
  * - Khoa co dinh 100% cong Google Apps Script Relay, Secret Token (XOR) va khoa RSA-2048 mac dinh.
  * - Da xoa hoan toan giao dien va API cai dat URL / Token / Khoa RSA OTA tuy chinh.
  * - Dong bo toan dien chi so KPI AdminPortal, Ngan hang ACB 359061018, Dung thu 03 gio & PIN theo User.
@@ -25,12 +25,13 @@ import java.util.Locale;
 public final class StaffConfig {
 
     public static final String APP_PACKAGE_ID = "com.annguyen.staff";
-    public static final int APP_VERSION_CODE = 6;
-    public static final String APP_SEMVER = "1.4.0";
-    public static final String APP_VERSION_NAME = "1.4.0";
+    public static final int APP_VERSION_CODE = 7;
+    public static final String APP_SEMVER = "1.5.0";
+    public static final String APP_VERSION_NAME = "1.5.0";
 
     public static final String OTA_RELEASE_CHANNEL = "Staff_Apk_Releases";
     public static final String OTA_SIGNATURE_PREFIX = "ANMAPK1";
+    public static final int OTA_EVEN_HOUR_STEP = 2;
 
     public static final int OTA_BASE_COOLDOWN_MINUTES = 5;
     public static final int OTA_STEP_COOLDOWN_MINUTES = 5;

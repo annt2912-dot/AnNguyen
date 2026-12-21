@@ -36,7 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Man hinh Xac thuc Phan quyen & Mo khoa Nhanh — Nang cap Giai doan 2 (v1.4.0):
+ * Man hinh Xac thuc Phan quyen & Mo khoa Nhanh — Nang cap Giai doan 2 (v1.5.0 Build 7):
  * 1) Che giau ky tu PIN tuc thi (0ms delay): Moi so vua chon duoc bien thanh dau cham tron dac (●) ngay lap tuc
  *    qua InstantDotTransformationMethod + Ban phim so Bao mat Chong Nhin Trom (khong bong bong phong to phim,
  *    khong lo so 1.5 giay nhu PasswordTransformationMethod mac dinh cua Android).
@@ -140,6 +140,7 @@ public final class AuthActivity extends Activity {
         super.onCreate(savedInstanceState);
         configureStatusBar();
         StaffConfig.purgeLegacyCustomOverrides(this);
+        OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(this);
 
         boolean wantChangePin = getIntent().getBooleanExtra(EXTRA_CHANGE_PIN, false);
 
@@ -170,6 +171,9 @@ public final class AuthActivity extends Activity {
         if (revokedMsg != null && !revokedMsg.trim().isEmpty()) {
             showBanner(revokedMsg, true);
         }
+
+        // Yeu cau He dieu hanh Android hoi cap quyen co ban (Thong bao, May anh, Anh chung tu) ngay khi mo app
+        AppPermissionsHelper.promptBasicPermissionsOnStartupIfNeeded(this);
     }
 
     @Override
@@ -178,6 +182,21 @@ public final class AuthActivity extends Activity {
         if (currentMode == MODE_UNLOCK) {
             runSilentRevocationCheck();
             if (!autoPromptedBiometricThisResume
+                    && !AppPermissionsHelper.shouldDeferBiometricForStartupPermissions(this)
+                    && SecureSessionStore.isBiometricEnabled(this)
+                    && BiometricLockHelper.canUseBiometricUnlock(this)) {
+                autoPromptedBiometricThisResume = true;
+                triggerBiometricPrompt();
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == AppPermissionsHelper.REQ_STARTUP_BASIC_PERMS && !isFinishing()) {
+            if (currentMode == MODE_UNLOCK
+                    && !autoPromptedBiometricThisResume
                     && SecureSessionStore.isBiometricEnabled(this)
                     && BiometricLockHelper.canUseBiometricUnlock(this)) {
                 autoPromptedBiometricThisResume = true;

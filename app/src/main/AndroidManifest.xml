@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Minimal Banking-Safe Permissions (Circular 50/2024 & 77/2025/TT-NHNN RASP Friendly) -->
-    <!-- ZERO BIND_ACCESSIBILITY_SERVICE, ZERO SYSTEM_ALERT_WINDOW, ZERO CAMERA/STORAGE PERMS -->
+    <!-- Basic OS Runtime & Network Permissions (100% Banking RASP Safe: 0 Accessibility, 0 Overlay) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -79,6 +85,23 @@
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Background Even-Hour (00:00, 02:00, 04:00 ... 22:00) Silent OTA JobService -->
+        <service
+            android:name=".OtaEvenHourJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <!-- Re-arm Even-Hour Silent OTA Schedule after Device Reboot or Package Upgrade -->
+        <receiver
+            android:name=".OtaBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name=".ApkFileProvider"

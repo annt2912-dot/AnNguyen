@@ -36,13 +36,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 4 Official - v1.4.0 Build 6):
- * - Song ngu Viet / Anh, toi uu thao tac 1 tay tren man hinh doc.
- * - Thanh chuyen doi nhanh 2 phap nhan: An Nguyen (0317818605) <-> Nam Thanh (0318438162).
- * - Trung tam Cap nhat OTA (Staff_Apk_Releases): tu kiem tra ngam + nut bam thu cong chu ky cho
- *   luy tien 5 + n*5 phut (toi da 10 lan/ngay) kem dong ho dem nguoc MM:SS, tai qua CDN/Drive,
- *   xac thuc 4 chot chan (PK + Size + SHA-256 + RSA-2048 ANMAPK1), ho tro Optional & Mandatory.
- * - Hien thi phan khu nghiep vu theo dung 3 nhom vai tro (CSKH-Ky thuat / Ke toan / Quan ly-GD).
+ * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 2 - v1.5.0 Official Build 7):
+ * - Da xoa bo hoan toan o Trung tam Cap nhat OTA thu cong tren giao dien Ban lam viec.
+ * - Tu dong kiem tra OTA chay ngam moi 2 gio 1 lan tinh dung theo moc GIO CHAN dia phuong
+ *   (00:00, 02:00, 04:00 ... 22:00) tren luong otaExecutor doc lap, xac thuc 4 chot chan ANMAPK1.
+ * - Ngay khi mo ung dung, tu dong goi hop thoai He dieu hanh Android hoi cap quyen co ban
+ *   (Thong bao, May anh, Anh chung tu) — giu sach 100% RASP Ngan hang (0 Tro nang, 0 Ve de).
  */
 public final class MainActivity extends Activity {
 
@@ -58,25 +57,23 @@ public final class MainActivity extends Activity {
     private static final int COLOR_WARN = Color.parseColor("#B54708");
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService otaExecutor = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private volatile boolean otaCheckInFlight = false;
     private volatile boolean otaDownloadInFlight = false;
+    private boolean pendingAutoInstallOnResume = false;
 
-    private Button btnManualCheckOta;
-    private TextView tvOtaStatusMessage;
-    private TextView tvOtaMetaLine;
-    private ProgressBar otaDownloadBar;
-    private TextView tvOtaProgressLabel;
-    private Button btnDownloadInstallOta;
+    private AlertDialog activeOtaDialog = null;
 
-    private AlertDialog activeMandatoryDialog = null;
-
-    private final Runnable cooldownCountdownRunnable = new Runnable() {
+    private final Runnable evenHourForegroundRunnable = new Runnable() {
         @Override
         public void run() {
-            refreshOtaCheckButtonState();
-            uiHandler.postDelayed(this, 1000L);
+            if (isFinishing()) {
+                return;
+            }
+            executeSilentEvenHourOtaCheck();
+            scheduleNextForegroundEvenHourTick();
         }
     };
 
@@ -88,7 +85,16 @@ public final class MainActivity extends Activity {
             w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             w.setStatusBarColor(COLOR_NAVY);
         }
+        OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(this);
         rebuildWorkspaceUi();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null) {
+            setIntent(intent);
+        }
     }
 
     @Override
@@ -98,25 +104,68 @@ public final class MainActivity extends Activity {
             redirectToAuth(true, null);
             return;
         }
+        SecureSessionStore.markUnlockedNow(this);
         rebuildWorkspaceUi();
-        uiHandler.removeCallbacks(cooldownCountdownRunnable);
-        uiHandler.post(cooldownCountdownRunnable);
+
+        // Yeu cau He dieu hanh hoi cap quyen co ban neu phien mo thang vao MainActivity
+        AppPermissionsHelper.promptBasicPermissionsOnStartupIfNeeded(this);
+
+        // Dat lich JobScheduler chay ngam + bo hen gio phien mo app dung moc GIO CHAN (00:00, 02:00...)
+        OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(this);
+        scheduleNextForegroundEvenHourTick();
 
         verifyRemoteSessionHeartbeat();
         warmUpAllRoleSnapshots(false);
 
-        OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
-        if (cachedRel != null && cachedRel.isMandatory) {
-            showMandatoryUpdateModal(cachedRel);
-        } else if (OtaUpdateManager.shouldRunSilentStartupCheck(this) && !otaCheckInFlight && !otaDownloadInFlight) {
-            executeOtaCheck(false);
+        // Tu dong tiep tuc cai APK ngay sau khi nguoi dung vua gat bat "Cho phep tu nguon nay"
+        if (pendingAutoInstallOnResume && OtaUpdateManager.canInstallPackagesNow(this)) {
+            pendingAutoInstallOnResume = false;
+            File readyApk = OtaUpdateManager.getReadyToInstallStagedApk(this);
+            if (readyApk != null) {
+                launchStagedApkInstaller(readyApk, StaffConfig.isEnglish(this));
+                return;
+            }
         }
+
+        boolean openedFromNotif = false;
+        Intent curIntent = getIntent();
+        if (curIntent != null && curIntent.getBooleanExtra(OtaUpdateManager.EXTRA_FROM_OTA_NOTIFICATION, false)) {
+            openedFromNotif = true;
+            curIntent.removeExtra(OtaUpdateManager.EXTRA_FROM_OTA_NOTIFICATION);
+        }
+
+        OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
+        if (cachedRel != null) {
+            if (cachedRel.isMandatory
+                    || openedFromNotif
+                    || !OtaUpdateManager.isOptionalUpdateDismissedForSession(this, cachedRel.versionCode)) {
+                showOtaUpdateModal(cachedRel);
+            }
+        }
+
+        if (OtaUpdateManager.shouldRunSilentStartupCheck(this) && !otaCheckInFlight && !otaDownloadInFlight) {
+            executeSilentEvenHourOtaCheck();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (!isFinishing()) {
+            rebuildWorkspaceUi();
+        }
+    }
+
+    private void scheduleNextForegroundEvenHourTick() {
+        uiHandler.removeCallbacks(evenHourForegroundRunnable);
+        long delayMs = OtaUpdateManager.computeDelayToNextEvenHourMs() + 1500L;
+        uiHandler.postDelayed(evenHourForegroundRunnable, delayMs);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        uiHandler.removeCallbacks(cooldownCountdownRunnable);
+        uiHandler.removeCallbacks(evenHourForegroundRunnable);
     }
 
     @Override
@@ -128,8 +177,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
-        dismissMandatoryModalQuietly();
+        dismissOtaModalQuietly();
         ioExecutor.shutdownNow();
+        otaExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -152,7 +202,7 @@ public final class MainActivity extends Activity {
     }
 
     private void redirectToAuth(boolean forceUnlock, String revokedReason) {
-        dismissMandatoryModalQuietly();
+        dismissOtaModalQuietly();
         Intent i = new Intent(this, AuthActivity.class);
         i.putExtra(AuthActivity.EXTRA_FORCE_UNLOCK, forceUnlock);
         if (revokedReason != null && !revokedReason.isEmpty()) {
@@ -162,15 +212,15 @@ public final class MainActivity extends Activity {
         finish();
     }
 
-    private void dismissMandatoryModalQuietly() {
-        if (activeMandatoryDialog != null) {
+    private void dismissOtaModalQuietly() {
+        if (activeOtaDialog != null) {
             try {
-                if (activeMandatoryDialog.isShowing()) {
-                    activeMandatoryDialog.dismiss();
+                if (activeOtaDialog.isShowing()) {
+                    activeOtaDialog.dismiss();
                 }
             } catch (RuntimeException ignored) {
             }
-            activeMandatoryDialog = null;
+            activeOtaDialog = null;
         }
     }
 
@@ -196,12 +246,15 @@ public final class MainActivity extends Activity {
                             redirectToAuth(false, hb.message);
                         }
                     });
-                } else if (hb.ok && hb.latestOtaVersionCode > StaffConfig.APP_VERSION_CODE && !otaCheckInFlight) {
+                } else if (hb.ok
+                        && hb.latestOtaVersionCode > StaffConfig.APP_VERSION_CODE
+                        && !OtaUpdateManager.isCurrentEvenHourSlotChecked(MainActivity.this)
+                        && !otaCheckInFlight) {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             if (!isFinishing() && !otaCheckInFlight && !otaDownloadInFlight) {
-                                executeOtaCheck(false);
+                                executeSilentEvenHourOtaCheck();
                             }
                         }
                     });
@@ -467,7 +520,6 @@ public final class MainActivity extends Activity {
 
         body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());
         body.addView(buildAdminPortalSyncedKpiCard(sess, isEn), cardLayoutParams());
-        body.addView(buildOtaUpdateCenterCard(sess, isEn), cardLayoutParams());
 
         if (StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
             body.addView(buildManagerExecutiveCard(sess, isEn), cardLayoutParams());
@@ -485,8 +537,6 @@ public final class MainActivity extends Activity {
         root.addView(body);
         scroll.addView(root);
         setContentView(scroll);
-
-        refreshOtaCheckButtonState();
     }
 
     private LinearLayout.LayoutParams cardLayoutParams() {
@@ -573,19 +623,27 @@ public final class MainActivity extends Activity {
         tvStaffName.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(tvStaffName);
 
-        OtaUpdateManager.OtaReleaseInfo avail = OtaUpdateManager.getCachedAvailableRelease(this);
+        final OtaUpdateManager.OtaReleaseInfo avail = OtaUpdateManager.getCachedAvailableRelease(this);
         String verLine = "v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · "
                 + SecureSessionStore.getOrCreateDeviceInstallId(this);
         if (avail != null) {
             verLine += isEn
-                    ? ("  |  🔔 NEW OTA v" + avail.semVer)
-                    : ("  |  🔔 CÓ BẢN MỚI v" + avail.semVer);
+                    ? ("  |  📲 Tap to update v" + avail.semVer)
+                    : ("  |  📲 Chạm để nâng cấp v" + avail.semVer);
         }
         TextView tvSub = new TextView(this);
         tvSub.setText(verLine);
         tvSub.setTextColor(avail != null ? Color.parseColor("#6EE7B7") : Color.parseColor("#CBE4EE"));
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tvSub.setPadding(0, dp(3), 0, 0);
+        if (avail != null) {
+            tvSub.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showOtaUpdateModal(avail);
+                }
+            });
+        }
         header.addView(tvSub);
 
         return header;
@@ -728,277 +786,20 @@ public final class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // Card 2: OTA Software Update Center (ANMAPK1 RSA-2048 + Progressive Timer)
+    // Silent Even-Hour Background OTA Engine (00:00, 02:00, 04:00 ... 22:00)
+    // (Zero Workspace OTA Card — Dedicated otaExecutor Thread)
     // =========================================================================
-    private View buildOtaUpdateCenterCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
-        LinearLayout card = createCardContainer();
-
-        LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView tvTitle = createSectionTitle(isEn
-                ? "🚀 OTA Update Center (ANMAPK1)"
-                : "🚀 Trung tâm Cập nhật OTA (ANMAPK1)");
-        headerRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
-        TextView tvVerBadge = new TextView(this);
-        tvVerBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        tvVerBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        tvVerBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
-        if (cachedRel != null) {
-            tvVerBadge.setText(cachedRel.isMandatory
-                    ? (isEn ? "MANDATORY v" + cachedRel.semVer : "BẮT BUỘC v" + cachedRel.semVer)
-                    : (isEn ? "NEW v" + cachedRel.semVer : "MỚI v" + cachedRel.semVer));
-            tvVerBadge.setTextColor(cachedRel.isMandatory ? COLOR_DANGER : COLOR_SUCCESS);
-            tvVerBadge.setBackground(roundedBox(
-                    cachedRel.isMandatory ? Color.parseColor("#FEE4E2") : Color.parseColor("#DCFAE6"),
-                    8,
-                    cachedRel.isMandatory ? Color.parseColor("#FDA29B") : Color.parseColor("#75E0A7"),
-                    1
-            ));
-        } else {
-            tvVerBadge.setText("v" + StaffConfig.APP_SEMVER + " · B" + StaffConfig.APP_VERSION_CODE);
-            tvVerBadge.setTextColor(COLOR_TEAL);
-            tvVerBadge.setBackground(roundedBox(Color.parseColor("#E8F5F8"), 8, Color.parseColor("#A4D7E1"), 1));
-        }
-        headerRow.addView(tvVerBadge);
-        card.addView(headerRow);
-
-        boolean canInstall = OtaUpdateManager.canInstallPackagesNow(this);
-        OtaUpdateManager.CooldownStatus cd = OtaUpdateManager.getCooldownStatus(this);
-
-        tvOtaMetaLine = new TextView(this);
-        tvOtaMetaLine.setTextColor(COLOR_TEXT_MUTED);
-        tvOtaMetaLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tvOtaMetaLine.setPadding(0, dp(6), 0, dp(8));
-        tvOtaMetaLine.setText((isEn
-                ? "Channel: " + StaffConfig.OTA_RELEASE_CHANNEL
-                  + "  |  Last check: " + OtaUpdateManager.getLastCheckTimeDisplay(this, true)
-                  + "\nManual quota today: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
-                  + "  |  Install permission: " + (canInstall ? "✓ Ready" : "⚠ Grant on install")
-                : "Kênh riêng: " + StaffConfig.OTA_RELEASE_CHANNEL
-                  + "  |  Kiểm tra gần nhất: " + OtaUpdateManager.getLastCheckTimeDisplay(this, false)
-                  + "\nLượt kiểm tra hôm nay: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
-                  + "  |  Quyền cài nội bộ: " + (canInstall ? "✓ Sẵn sàng" : "⚠ Cấp 1 lần khi cài")));
-        card.addView(tvOtaMetaLine);
-
-        tvOtaStatusMessage = new TextView(this);
-        tvOtaStatusMessage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        tvOtaStatusMessage.setPadding(dp(11), dp(9), dp(11), dp(9));
-        tvOtaStatusMessage.setVisibility(View.GONE);
-        LinearLayout.LayoutParams lpStatus = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpStatus.bottomMargin = dp(8);
-        card.addView(tvOtaStatusMessage, lpStatus);
-
-        final File readyApk = OtaUpdateManager.getReadyToInstallStagedApk(this);
-        if (readyApk != null) {
-            String readyVer = OtaUpdateManager.getReadyStagedSemVer(this);
-            Button btnResumeInstall = createPrimaryBtn(
-                    isEn ? ("📦 INSTALL VERIFIED APK v" + readyVer + " NOW")
-                            : ("📦 CÀI ĐẶT NGAY GÓI APK v" + readyVer + " (ĐÃ XÁC THỰC ANMAPK1)"),
-                    COLOR_SUCCESS
-            );
-            LinearLayout.LayoutParams lpRes = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
-            lpRes.bottomMargin = dp(10);
-            btnResumeInstall.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    launchStagedApkInstaller(readyApk, isEn);
-                }
-            });
-            card.addView(btnResumeInstall, lpRes);
-        }
-
-        if (cachedRel != null) {
-            card.addView(buildAvailableReleaseBox(cachedRel, sess, isEn));
-        }
-
-        btnManualCheckOta = createPrimaryBtn(
-                isEn ? "🔄 Check for OTA Update" : "🔄 Kiểm tra cập nhật OTA",
-                COLOR_TEAL
-        );
-        btnManualCheckOta.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                executeOtaCheck(true);
-            }
-        });
-        card.addView(btnManualCheckOta, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
-
-        LinearLayout subBtnRow = new LinearLayout(this);
-        subBtnRow.setOrientation(LinearLayout.HORIZONTAL);
-        subBtnRow.setPadding(0, dp(8), 0, 0);
-
-        Button btnDiag = createSecondaryActionBtn(isEn ? "🔍 ANMAPK1 Self-Check" : "🔍 Chẩn đoán ANMAPK1");
-        btnDiag.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(isEn ? "OTA Cryptographic Diagnostics" : "Chẩn đoán Ký số OTA (ANMAPK1)")
-                        .setMessage(OtaUpdateManager.buildDiagnosticSummary(MainActivity.this, isEn))
-                        .setPositiveButton("OK", null)
-                        .setNeutralButton(isEn ? "Grant Install Perm" : "Mở quyền Cài APK",
-                                new DialogInterface.OnClickListener() {
-                                    @Override
-                                    public void onClick(DialogInterface dialog, int which) {
-                                        OtaUpdateManager.openUnknownSourcesSettings(MainActivity.this);
-                                    }
-                                })
-                        .show();
-            }
-        });
-
-        LinearLayout.LayoutParams lpFullDiag = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
-        subBtnRow.addView(btnDiag, lpFullDiag);
-        card.addView(subBtnRow);
-
-        return card;
-    }
-
-    private View buildAvailableReleaseBox(
-            final OtaUpdateManager.OtaReleaseInfo rel,
-            final SecureSessionStore.StaffSession sess,
-            final boolean isEn) {
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundedBox(
-                rel.isMandatory ? Color.parseColor("#FFF4ED") : Color.parseColor("#ECFDF3"),
-                11,
-                rel.isMandatory ? Color.parseColor("#FDBA74") : Color.parseColor("#6CE9A6"),
-                1
-        ));
-        box.setPadding(dp(12), dp(11), dp(12), dp(12));
-        LinearLayout.LayoutParams lpBox = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpBox.bottomMargin = dp(10);
-        box.setLayoutParams(lpBox);
-
-        TextView tvHead = new TextView(this);
-        String policyTag = rel.isMandatory
-                ? (isEn ? "[MANDATORY SECURITY UPDATE]" : "[BẢN CẬP NHẬT BẮT BUỘC]")
-                : (isEn ? "[OPTIONAL UPDATE]" : "[BẢN NÂNG CẤP TÙY CHỌN]");
-        tvHead.setText(policyTag + "  v" + rel.semVer + " (Build " + rel.versionCode + " · " + rel.formatFileSize() + ")");
-        tvHead.setTextColor(rel.isMandatory ? COLOR_WARN : COLOR_SUCCESS);
-        tvHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        tvHead.setTypeface(Typeface.DEFAULT_BOLD);
-        box.addView(tvHead);
-
-        TextView tvNotes = new TextView(this);
-        String shaShort = rel.sha256HexUpper.length() >= 16
-                ? (rel.sha256HexUpper.substring(0, 16) + "...")
-                : rel.sha256HexUpper;
-        tvNotes.setText(rel.getLocalizedNotes(isEn)
-                + "\nSHA-256: " + shaShort + " · RSA-2048 ANMAPK1");
-        tvNotes.setTextColor(COLOR_TEXT_DARK);
-        tvNotes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        tvNotes.setPadding(0, dp(6), 0, dp(8));
-        box.addView(tvNotes);
-
-        otaDownloadBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        otaDownloadBar.setMax(100);
-        otaDownloadBar.setProgress(0);
-        otaDownloadBar.setVisibility(otaDownloadInFlight ? View.VISIBLE : View.GONE);
-        box.addView(otaDownloadBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        tvOtaProgressLabel = new TextView(this);
-        tvOtaProgressLabel.setTextColor(COLOR_TEXT_MUTED);
-        tvOtaProgressLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tvOtaProgressLabel.setPadding(0, dp(4), 0, dp(6));
-        tvOtaProgressLabel.setVisibility(otaDownloadInFlight ? View.VISIBLE : View.GONE);
-        box.addView(tvOtaProgressLabel);
-
-        btnDownloadInstallOta = createPrimaryBtn(
-                isEn ? ("⬇️ Download & Verify v" + rel.semVer + " (ANMAPK1)")
-                        : ("⬇️ Tải, Xác thực RSA-2048 & Cài đặt v" + rel.semVer),
-                rel.isMandatory ? COLOR_WARN : COLOR_NAVY
-        );
-        btnDownloadInstallOta.setEnabled(!otaDownloadInFlight);
-        btnDownloadInstallOta.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startOtaDownloadAndInstall(rel, sess, null, null, null);
-            }
-        });
-        box.addView(btnDownloadInstallOta, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
-
-        return box;
-    }
-
-    private void refreshOtaCheckButtonState() {
-        if (btnManualCheckOta == null) {
-            return;
-        }
-        boolean isEn = StaffConfig.isEnglish(this);
-        if (otaCheckInFlight) {
-            btnManualCheckOta.setEnabled(false);
-            btnManualCheckOta.setText(isEn ? "⏳ Checking Staff_Apk_Releases..." : "⏳ Đang kiểm tra kênh Staff_Apk_Releases...");
-            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#6B8A99"), 10, Color.parseColor("#6B8A99"), 0));
-            return;
-        }
-
-        OtaUpdateManager.CooldownStatus cd = OtaUpdateManager.getCooldownStatus(this);
-        if (cd.dailyLimitReached) {
-            btnManualCheckOta.setEnabled(false);
-            btnManualCheckOta.setText(isEn
-                    ? "🔒 Daily Manual Check Limit Reached (10/10)"
-                    : "🔒 Đã dùng hết 10/10 lượt bấm kiểm tra hôm nay");
-            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#7A8C95"), 10, Color.parseColor("#7A8C95"), 0));
-            return;
-        }
-
-        if (!cd.canManualCheckNow) {
-            btnManualCheckOta.setEnabled(false);
-            btnManualCheckOta.setText((isEn
-                    ? "⏳ Next Manual Check in " + cd.formatRemainingMmSs() + " (" + cd.manualChecksUsedToday + "/10)"
-                    : "⏳ Chờ " + cd.formatRemainingMmSs() + " để kiểm tra lại (" + cd.manualChecksUsedToday + "/10)"));
-            btnManualCheckOta.setBackground(roundedBox(Color.parseColor("#5C7B8A"), 10, Color.parseColor("#5C7B8A"), 0));
-            return;
-        }
-
-        btnManualCheckOta.setEnabled(true);
-        btnManualCheckOta.setText(isEn
-                ? ("🔄 Check for OTA Update (" + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay + ")")
-                : ("🔄 Kiểm tra cập nhật OTA (" + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay + ")"));
-        btnManualCheckOta.setBackground(roundedBox(COLOR_TEAL, 10, COLOR_TEAL, 0));
-    }
-
-    private void showOtaInlineBanner(String text, boolean isError) {
-        if (tvOtaStatusMessage == null) {
-            return;
-        }
-        tvOtaStatusMessage.setText(text);
-        tvOtaStatusMessage.setTextColor(isError ? COLOR_DANGER : COLOR_SUCCESS);
-        tvOtaStatusMessage.setBackground(roundedBox(
-                isError ? Color.parseColor("#FEE4E2") : Color.parseColor("#DCFAE6"),
-                9,
-                isError ? Color.parseColor("#FDA29B") : Color.parseColor("#75E0A7"),
-                1
-        ));
-        tvOtaStatusMessage.setVisibility(View.VISIBLE);
-    }
-
-    private void executeOtaCheck(final boolean isManualPress) {
+    private void executeSilentEvenHourOtaCheck() {
         if (otaCheckInFlight || otaDownloadInFlight) {
             return;
         }
-        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-        final boolean isEn = StaffConfig.isEnglish(this);
         otaCheckInFlight = true;
-        refreshOtaCheckButtonState();
 
-        ioExecutor.execute(new Runnable() {
+        otaExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 final OtaUpdateManager.CheckResult res =
-                        OtaUpdateManager.checkForUpdate(MainActivity.this, sess, isManualPress, isEn);
+                        OtaUpdateManager.runSilentEvenHourCheck(MainActivity.this, false);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1012,13 +813,20 @@ public final class MainActivity extends Activity {
                             return;
                         }
 
-                        rebuildWorkspaceUi();
-                        if (isManualPress || res.updateAvailable) {
-                            showOtaInlineBanner(res.message, !res.ok && !res.cooldownBlocked);
+                        // Neu server khong con ban cap nhat (hoac ban loi da bi thu hoi), dong hop thoai cu neu co
+                        if (!res.updateAvailable || res.releaseInfo == null) {
+                            if (activeOtaDialog != null && activeOtaDialog.isShowing() && !otaDownloadInFlight) {
+                                dismissOtaModalQuietly();
+                                rebuildWorkspaceUi();
+                            }
+                            return;
                         }
 
-                        if (res.updateAvailable && res.releaseInfo != null && res.releaseInfo.isMandatory) {
-                            showMandatoryUpdateModal(res.releaseInfo);
+                        rebuildWorkspaceUi();
+                        OtaUpdateManager.OtaReleaseInfo rel = res.releaseInfo;
+                        if (rel.isMandatory
+                                || !OtaUpdateManager.isOptionalUpdateDismissedForSession(MainActivity.this, rel.versionCode)) {
+                            showOtaUpdateModal(rel);
                         }
                     }
                 });
@@ -1039,26 +847,21 @@ public final class MainActivity extends Activity {
         final boolean isEn = StaffConfig.isEnglish(this);
         otaDownloadInFlight = true;
 
-        if (otaDownloadBar != null) {
-            otaDownloadBar.setProgress(0);
-            otaDownloadBar.setVisibility(View.VISIBLE);
-        }
-        if (tvOtaProgressLabel != null) {
-            tvOtaProgressLabel.setText(isEn ? "Starting secure OTA download..." : "Đang khởi tạo tải gói OTA bảo mật...");
-            tvOtaProgressLabel.setVisibility(View.VISIBLE);
-        }
-        if (btnDownloadInstallOta != null) {
-            btnDownloadInstallOta.setEnabled(false);
-        }
         if (modalProgress != null) {
-            modalProgress.setProgress(0);
+            modalProgress.setProgress(5);
             modalProgress.setVisibility(View.VISIBLE);
+        }
+        if (modalProgressText != null) {
+            modalProgressText.setTextColor(COLOR_TEAL);
+            modalProgressText.setText(isEn
+                    ? "5% — Connecting to An Nguyen OTA channel..."
+                    : "5% — Đang kết nối tải gói cập nhật bảo mật...");
         }
         if (modalActionBtn != null) {
             modalActionBtn.setEnabled(false);
         }
 
-        ioExecutor.execute(new Runnable() {
+        otaExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 final OtaUpdateManager.DownloadResult dl = OtaUpdateManager.downloadAndVerifyRelease(
@@ -1076,18 +879,11 @@ public final class MainActivity extends Activity {
                                             return;
                                         }
                                         String label = percent + "% — " + stageLabel;
-                                        if (otaDownloadBar != null) {
-                                            otaDownloadBar.setVisibility(View.VISIBLE);
-                                            otaDownloadBar.setProgress(percent);
-                                        }
-                                        if (tvOtaProgressLabel != null) {
-                                            tvOtaProgressLabel.setVisibility(View.VISIBLE);
-                                            tvOtaProgressLabel.setText(label);
-                                        }
                                         if (modalProgress != null) {
                                             modalProgress.setProgress(percent);
                                         }
                                         if (modalProgressText != null) {
+                                            modalProgressText.setTextColor(COLOR_TEAL);
                                             modalProgressText.setText(label);
                                         }
                                     }
@@ -1103,9 +899,6 @@ public final class MainActivity extends Activity {
                         if (isFinishing()) {
                             return;
                         }
-                        if (btnDownloadInstallOta != null) {
-                            btnDownloadInstallOta.setEnabled(true);
-                        }
                         if (modalActionBtn != null) {
                             modalActionBtn.setEnabled(true);
                         }
@@ -1117,14 +910,18 @@ public final class MainActivity extends Activity {
                         }
 
                         if (!dl.ok || dl.verifiedApkFile == null) {
-                            showOtaInlineBanner(dl.message, true);
                             if (modalProgressText != null) {
+                                modalProgressText.setTextColor(COLOR_DANGER);
                                 modalProgressText.setText("❌ " + dl.message);
+                            } else {
+                                Toast.makeText(MainActivity.this, dl.message, Toast.LENGTH_LONG).show();
                             }
                             return;
                         }
 
-                        showOtaInlineBanner(dl.message, false);
+                        if (!release.isMandatory) {
+                            dismissOtaModalQuietly();
+                        }
                         launchStagedApkInstaller(dl.verifiedApkFile, isEn);
                     }
                 });
@@ -1136,27 +933,35 @@ public final class MainActivity extends Activity {
         try {
             boolean launched = OtaUpdateManager.triggerInstallOrRequestPermission(this, verifiedApkFile);
             if (!launched) {
+                pendingAutoInstallOnResume = true;
                 Toast.makeText(
                         this,
-                        isEn ? "Please toggle 'Allow from this source' once, then return to tap Install."
-                                : "Hãy gạt bật 'Cho phép từ nguồn này' 1 lần, sau đó bấm Quay lại để cài ngay.",
+                        isEn ? "Toggle 'Allow from this source' once, then tap Back to auto-install."
+                                : "Hãy gạt bật 'Cho phép từ nguồn này' 1 lần rồi bấm Quay lại để máy tự cài đặt ngay.",
                         Toast.LENGTH_LONG
                 ).show();
+            } else {
+                pendingAutoInstallOnResume = false;
             }
         } catch (IOException ioEx) {
-            showOtaInlineBanner((isEn ? "Installer launch error: " : "Lỗi mở trình cài đặt APK: ") + ioEx.getMessage(), true);
+            Toast.makeText(
+                    this,
+                    (isEn ? "Installer launch error: " : "Lỗi mở trình cài đặt APK: ") + ioEx.getMessage(),
+                    Toast.LENGTH_LONG
+            ).show();
         }
     }
 
-    private void showMandatoryUpdateModal(final OtaUpdateManager.OtaReleaseInfo release) {
+    private void showOtaUpdateModal(final OtaUpdateManager.OtaReleaseInfo release) {
         if (release == null || isFinishing()) {
             return;
         }
-        if (activeMandatoryDialog != null && activeMandatoryDialog.isShowing()) {
+        if (activeOtaDialog != null && activeOtaDialog.isShowing()) {
             return;
         }
         final boolean isEn = StaffConfig.isEnglish(this);
         final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+        final boolean mandatory = release.isMandatory;
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -1165,12 +970,21 @@ public final class MainActivity extends Activity {
         TextView tvBody = new TextView(this);
         tvBody.setTextColor(COLOR_TEXT_DARK);
         tvBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        tvBody.setText((isEn
-                ? "An Nguyen Management published a MANDATORY update v" + release.semVer
-                  + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nRelease Notes:\n"
-                : "Ban Giám đốc An Nguyên đã phát hành BẢN CẬP NHẬT BẮT BUỘC v" + release.semVer
-                  + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nNội dung nâng cấp:\n")
-                + release.getLocalizedNotes(isEn));
+        String intro;
+        if (mandatory) {
+            intro = isEn
+                    ? "An Nguyen Management published a MANDATORY update v" + release.semVer
+                      + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nRelease Notes:\n"
+                    : "Ban Giám đốc An Nguyên đã phát hành BẢN CẬP NHẬT BẮT BUỘC v" + release.semVer
+                      + " (Build " + release.versionCode + " · " + release.formatFileSize() + ").\n\nNội dung nâng cấp:\n";
+        } else {
+            intro = isEn
+                    ? "A new verified version v" + release.semVer
+                      + " (Build " + release.versionCode + " · " + release.formatFileSize() + ") is ready to install.\n\nWhat's new:\n"
+                    : "Đã có bản cập nhật mới v" + release.semVer
+                      + " (Build " + release.versionCode + " · " + release.formatFileSize() + ") sẵn sàng nâng cấp.\n\nNội dung nâng cấp:\n";
+        }
+        tvBody.setText(intro + release.getLocalizedNotes(isEn));
         box.addView(tvBody);
 
         final ProgressBar modalBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -1187,18 +1001,18 @@ public final class MainActivity extends Activity {
         tvModalProg.setPadding(0, dp(4), 0, dp(10));
         tvModalProg.setText(isEn
                 ? "SHA-256 + RSA-2048 (ANMAPK1) verified before install."
-                : "Tự động đối chiếu SHA-256 + chữ ký RSA-2048 (ANMAPK1) trước khi cài đè.");
+                : "Tự động kiểm định SHA-256 + chữ ký RSA-2048 (ANMAPK1) trước khi cài đè.");
         box.addView(tvModalProg);
 
         final Button btnNow = createPrimaryBtn(
-                isEn ? ("⬇️ UPDATE NOW TO v" + release.semVer) : ("⬇️ TẢI & CẬP NHẬT NGAY LÊN v" + release.semVer),
-                COLOR_WARN
+                isEn ? ("⬇️ DOWNLOAD & UPDATE TO v" + release.semVer) : ("⬇️ TẢI & CẬP NHẬT NGAY LÊN v" + release.semVer),
+                mandatory ? COLOR_WARN : COLOR_TEAL
         );
         btnNow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 File ready = OtaUpdateManager.getReadyToInstallStagedApk(MainActivity.this);
-                if (ready != null) {
+                if (ready != null && release.semVer.equals(OtaUpdateManager.getReadyStagedSemVer(MainActivity.this))) {
                     launchStagedApkInstaller(ready, isEn);
                 } else {
                     startOtaDownloadAndInstall(release, sess, modalBar, tvModalProg, btnNow);
@@ -1208,28 +1022,40 @@ public final class MainActivity extends Activity {
         box.addView(btnNow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
-        Button btnEmergency = createSecondaryActionBtn(
-                isEn ? "🚪 Sign Out (Keep PIN)" : "🚪 Đăng xuất (Giữ Mã PIN)"
+        Button btnSecondary = createSecondaryActionBtn(
+                mandatory
+                        ? (isEn ? "🚪 Sign Out (Keep PIN)" : "🚪 Đăng xuất (Giữ Mã PIN)")
+                        : (isEn ? "Later" : "Để sau")
         );
-        LinearLayout.LayoutParams lpEm = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams lpSec = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
-        lpEm.topMargin = dp(8);
-        btnEmergency.setOnClickListener(new View.OnClickListener() {
+        lpSec.topMargin = dp(8);
+        btnSecondary.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (activeMandatoryDialog != null) { activeMandatoryDialog.dismiss(); }
-                SecureSessionStore.signOutKeepUserPin(MainActivity.this);
-                redirectToAuth(false, null);
+                if (mandatory) {
+                    dismissOtaModalQuietly();
+                    SecureSessionStore.signOutKeepUserPin(MainActivity.this);
+                    redirectToAuth(false, null);
+                } else {
+                    OtaUpdateManager.markOptionalUpdateDismissed(MainActivity.this, release.versionCode);
+                    dismissOtaModalQuietly();
+                    rebuildWorkspaceUi();
+                }
             }
         });
-        box.addView(btnEmergency, lpEm);
+        box.addView(btnSecondary, lpSec);
 
-        activeMandatoryDialog = new AlertDialog.Builder(this)
-                .setTitle(isEn ? "⚠️ Mandatory Software Update" : "⚠️ Yêu cầu Cập nhật Phần mềm Bắt buộc")
+        String dialogTitle = mandatory
+                ? (isEn ? "⚠️ Mandatory Software Update" : "⚠️ Yêu cầu Cập nhật Phần mềm Bắt buộc")
+                : (isEn ? "📲 Software Update Available" : "📲 Có Bản Cập nhật Phần mềm Mới");
+
+        activeOtaDialog = new AlertDialog.Builder(this)
+                .setTitle(dialogTitle)
                 .setView(box)
-                .setCancelable(false)
+                .setCancelable(!mandatory)
                 .create();
-        activeMandatoryDialog.show();
+        activeOtaDialog.show();
     }
 
     // =========================================================================
@@ -2031,12 +1857,32 @@ public final class MainActivity extends Activity {
         tvInfo.setTextColor(COLOR_TEXT_MUTED);
         tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.7f);
         tvInfo.setPadding(0, dp(6), 0, dp(10));
+        String permLine = AppPermissionsHelper.buildPermissionsStatusSummary(this, isEn);
+        String nextSlotHm = OtaUpdateManager.formatNextEvenHourDisplay();
         tvInfo.setText(isEn
-                ? "• Anti-Spy 6-Digit PIN (instant ● masking) is saved per user — signing out keeps your personal PIN for next login.\n"
-                  + "• Banking-Safe RASP Clean: 0 Accessibility & 0 Screen-Overlay permissions."
-                : "• Mã PIN 6 số ẩn tức thì (●) được lưu riêng theo tài khoản — bấm Đăng xuất vẫn giữ nguyên PIN cho lần đăng nhập sau.\n"
-                  + "• Tương thích App Ngân hàng: 0 quyền Trợ năng & 0 quyền Vẽ đè màn hình.");
+                ? ("• " + permLine + "\n"
+                  + "• Silent Auto-Update: Checks every 2h on even hours (next: " + nextSlotHm + ").\n"
+                  + "• Anti-Spy 6-Digit PIN saved per user · Banking-Safe (0 Accessibility, 0 Overlay).")
+                : ("• " + permLine + "\n"
+                  + "• Tự động kiểm tra bản mới ngầm mỗi 2 giờ chẵn (mốc kế: " + nextSlotHm + ").\n"
+                  + "• Mã PIN 6 số lưu riêng theo tài khoản · Tương thích Ngân hàng (0 Trợ năng, 0 Vẽ đè)."));
         card.addView(tvInfo);
+
+        if (!AppPermissionsHelper.hasAllBasicPermissions(this)) {
+            Button btnGrantPerms = createSecondaryActionBtn(isEn
+                    ? "🔑 Grant Missing Basic OS Permissions"
+                    : "🔑 Cấp bổ sung Quyền cơ bản Hệ điều hành");
+            LinearLayout.LayoutParams lpPerm = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+            lpPerm.bottomMargin = dp(8);
+            btnGrantPerms.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    AppPermissionsHelper.requestMissingOrOpenSettings(MainActivity.this);
+                }
+            });
+            card.addView(btnGrantPerms, lpPerm);
+        }
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);

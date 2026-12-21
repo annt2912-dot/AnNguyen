@@ -9,6 +9,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -928,8 +929,8 @@ public final class DriveVoucherActivity extends Activity {
 
         TextView tvSub = new TextView(this);
         tvSub.setText(isEn
-                ? "Zero Camera/Storage permissions required. Automatically downscales & compresses photos in RAM (~200–450 KB) and files into Entity -> Year -> Customer on Google Drive."
-                : "Không cần cấp quyền Camera hay Bộ nhớ. Tự thu phóng rõ chữ A4 & nén JPEG ngay trên RAM (~200–450 KB) rồi định tuyến thẳng vào thư mục Công ty ➔ Năm ➔ Khách hàng.");
+                ? "Uses standard OS Camera & Photos permissions. Automatically downscales & compresses photos in RAM (~200–450 KB) and files into Entity -> Year -> Customer on Google Drive."
+                : "Sử dụng quyền Máy ảnh & Ảnh chứng từ chuẩn hệ điều hành. Tự thu phóng rõ chữ A4 & nén JPEG ngay trên RAM (~200–450 KB) rồi đẩy thẳng vào thư mục Công ty ➔ Năm ➔ Khách hàng.");
         tvSub.setTextColor(COLOR_TEXT_MUTED);
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         tvSub.setPadding(0, dp(4), 0, dp(10));
@@ -1393,12 +1394,22 @@ public final class DriveVoucherActivity extends Activity {
     }
 
     // =========================================================================
-    // 4. Zero-Permission System Camera & File Picker + RAM JPEG Compression
+    // 4. OS Runtime-Verified System Camera & File Picker + RAM JPEG Compression
     // =========================================================================
     private void launchSystemCameraCapture(boolean isEn) {
         if (busyNetworkOrMedia) {
             return;
         }
+        if (!AppPermissionsHelper.hasCameraPermission(this)) {
+            awaitingExternalPickerOrCamera = true;
+            externalLaunchElapsedMs = SystemClock.elapsedRealtime();
+            AppPermissionsHelper.ensureCameraPermissionOrRequest(this);
+            return;
+        }
+        openVerifiedCameraIntent(isEn);
+    }
+
+    private void openVerifiedCameraIntent(boolean isEn) {
         try {
             ApkFileProvider.cleanTempCameraPhotos(this, null);
             pendingCameraTempFile = ApkFileProvider.createTempCameraPhotoFile(this);
@@ -1406,7 +1417,7 @@ public final class DriveVoucherActivity extends Activity {
             awaitingExternalPickerOrCamera = true;
             externalLaunchElapsedMs = SystemClock.elapsedRealtime();
             startActivityForResult(camIntent, REQ_CAPTURE_PHOTO);
-        } catch (IOException | ActivityNotFoundException ex) {
+        } catch (IOException | ActivityNotFoundException | SecurityException ex) {
             awaitingExternalPickerOrCamera = false;
             showFeedback((isEn ? "Cannot open system Camera: " : "Không mở được ứng dụng Camera trên máy: ")
                     + ex.getMessage(), true);
@@ -1417,6 +1428,16 @@ public final class DriveVoucherActivity extends Activity {
         if (busyNetworkOrMedia) {
             return;
         }
+        if (!AppPermissionsHelper.hasMediaReadPermission(this)) {
+            awaitingExternalPickerOrCamera = true;
+            externalLaunchElapsedMs = SystemClock.elapsedRealtime();
+            AppPermissionsHelper.ensureMediaPermissionOrRequest(this);
+            return;
+        }
+        openSystemDocumentChooser(isEn);
+    }
+
+    private void openSystemDocumentChooser(boolean isEn) {
         try {
             Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
             pick.setType("*/*");
@@ -1433,6 +1454,28 @@ public final class DriveVoucherActivity extends Activity {
         } catch (ActivityNotFoundException ex) {
             awaitingExternalPickerOrCamera = false;
             showFeedback((isEn ? "No file picker found: " : "Thiết bị không có trình chọn tệp: ") + ex.getMessage(), true);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        awaitingExternalPickerOrCamera = false;
+        boolean isEn = StaffConfig.isEnglish(this);
+        boolean granted = (grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+
+        if (requestCode == AppPermissionsHelper.REQ_CAMERA_FOR_VOUCHER) {
+            if (granted || AppPermissionsHelper.hasCameraPermission(this)) {
+                openVerifiedCameraIntent(isEn);
+            } else {
+                showFeedback(isEn
+                        ? "Camera permission denied. Please allow Camera access in Settings to capture BBNT / Serial."
+                        : "Chưa cấp quyền Máy ảnh. Vui lòng bấm Cho phép quyền Máy ảnh để chụp BBNT / Tem Serial.",
+                        true);
+            }
+        } else if (requestCode == AppPermissionsHelper.REQ_MEDIA_FOR_VOUCHER) {
+            openSystemDocumentChooser(isEn);
         }
     }
 

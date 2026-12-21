@@ -1,11 +1,19 @@
 package com.annguyen.staff;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 
 import org.json.JSONException;
@@ -22,27 +30,35 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Bo Quan ly Cap nhat OTA Noi bo An Nguyen Staff Mobile (Giai doan 1.3):
- * - Kenh rieng biet: Staff_Apk_Releases (tach khoi App_Releases .exe va APK Car Box).
- * - Gioi han nhan kiem tra thu cong luy tien: 5 + n * 5 phut, toi da 10 lan/ngay kem dem nguoc MM:SS.
- * - Ho tro 2 nguon tai goi .apk:
- *   1) Luong HTTPS truc tiep tu CDN / GitHub Releases (theo doi tien trinh % theo byte).
- *   2) Luong JSON Base64 tu kho Google Drive rieng tu qua Google Apps Script Relay.
- * - Kiem dinh 4 tang truoc khi goi PackageInstaller qua ApkFileProvider:
- *   Magic ZIP PK 0x504B0304 -> Dung luong byte -> Ma bam SHA-256 -> Chu ky RSA-2048 chuan ANMAPK1.
+ * Bo Quan ly Cap nhat OTA Chay Ngam Theo Gio Chan (Giai doan 1 - v1.5.0 Build 7):
+ * - Xoa bo hoan toan o Trung tam Cap nhat OTA thu cong va bo dem nguoc 10/10 tren giao dien.
+ * - Tu dong kiem tra ngam moi 2 gio 1 lan tinh dung theo moc GIO CHAN dia phuong:
+ *   00:00, 02:00, 04:00, 06:00, 08:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00, 22:00
+ *   ket hop JobScheduler he thong (OtaEvenHourJobService) va bo hen gio phien mo app.
+ * - Khi phat hien ban cap nhat moi hop le (khop chu ky RSA-2048 ANMAPK1):
+ *   + Neu dang chay ngam: Day Thong bao he thong (Notification) de nguoi dung cham cai dat.
+ *   + Neu dang mo ung dung: Hien hop thoai cap nhat gon nhe (Bat buoc hoac Tuy chon).
+ * - Giu nguyen 4 chot chan kiem dinh mat ma ANMAPK1 truoc khi goi PackageInstaller.
  */
 public final class OtaUpdateManager {
 
+    public static final int JOB_ID_EVEN_HOUR_OTA = 2602;
+    public static final String EXTRA_FROM_OTA_NOTIFICATION = "extra_from_ota_notification";
+
+    private static final String OTA_NOTIF_CHANNEL_ID = "annguyen_staff_ota_updates";
+    private static final int OTA_NOTIF_ID = 260207;
+
     private static final String PREF_OTA_STATE = "annguyen_staff_ota_state_v1";
-    private static final String KEY_MANUAL_DAY_YMD = "manual_day_ymd";
-    private static final String KEY_MANUAL_COUNT_TODAY = "manual_count_today";
-    private static final String KEY_COOLDOWN_UNTIL_MS = "cooldown_until_epoch_ms";
+    private static final String KEY_LAST_CHECKED_EVEN_SLOT = "last_checked_even_hour_slot";
+    private static final String KEY_LAST_NOTIFIED_VERCODE = "last_notified_ota_vercode";
+    private static final String KEY_DISMISSED_OPTIONAL_VERCODE = "dismissed_optional_vercode";
     private static final String KEY_LAST_AUTO_CHECK_MS = "last_auto_check_epoch_ms";
     private static final String KEY_LAST_CHECK_DISPLAY = "last_check_display_hm";
     private static final String KEY_CACHED_RELEASE_JSON = "cached_release_json";
@@ -50,11 +66,11 @@ public final class OtaUpdateManager {
     private static final String KEY_STAGED_APK_VERCODE = "staged_verified_apk_vercode";
     private static final String KEY_STAGED_APK_SEMVER = "staged_verified_apk_semver";
 
-    private static final long AUTO_CHECK_MIN_INTERVAL_MS = 20L * 60L * 1000L;
     private static final int CDN_CONNECT_TIMEOUT_MS = 15000;
     private static final int CDN_READ_TIMEOUT_MS = 45000;
     private static final int MAX_CDN_REDIRECTS = 6;
     private static final long MAX_APK_SIZE_BYTES = 64L * 1024L * 1024L;
+    private static final long JOB_DEADLINE_WINDOW_MS = 90L * 1000L;
 
     private OtaUpdateManager() {}
 
@@ -62,6 +78,9 @@ public final class OtaUpdateManager {
         void onProgress(long downloadedBytes, long totalBytes, int percent, String stageLabel);
     }
 
+    /**
+     * Lop tuong thich cau noi Giai doan 1 -> Giai doan 2 truoc khi xoa han the OTA khoi MainActivity.
+     */
     public static final class CooldownStatus {
         public final boolean canManualCheckNow;
         public final boolean dailyLimitReached;
@@ -86,9 +105,8 @@ public final class OtaUpdateManager {
         }
 
         public String formatRemainingMmSs() {
-            long totalSec = remainingSeconds;
-            long mins = totalSec / 60L;
-            long secs = totalSec % 60L;
+            long mins = remainingSeconds / 60L;
+            long secs = remainingSeconds % 60L;
             return String.format(Locale.US, "%02d:%02d", mins, secs);
         }
     }
@@ -296,13 +314,210 @@ public final class OtaUpdateManager {
         return ctx.getSharedPreferences(PREF_OTA_STATE, Context.MODE_PRIVATE);
     }
 
-    private static String todayLocalYmd() {
-        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-    }
-
     private static String nowLocalHm() {
         return new SimpleDateFormat("HH:mm dd/MM", Locale.US).format(new Date());
     }
+
+    // =========================================================================
+    // 1. Bo Tinh Lich Gio Chan 2 Tieng (00:00, 02:00, 04:00 ... 22:00) & JobScheduler
+    // =========================================================================
+
+    /**
+     * Tra ve ma khung 2 gio chan hien tai theo gio dia phuong, vi du "2026-12-21_22:00".
+     */
+    public static String computeEvenHourSlotKeyForEpoch(long epochMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(epochMs);
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH) + 1;
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        int evenHour = (cal.get(Calendar.HOUR_OF_DAY) / StaffConfig.OTA_EVEN_HOUR_STEP)
+                * StaffConfig.OTA_EVEN_HOUR_STEP;
+        return String.format(Locale.US, "%04d-%02d-%02d_%02d:00", year, month, day, evenHour);
+    }
+
+    public static String computeCurrentEvenHourSlotKey() {
+        return computeEvenHourSlotKeyForEpoch(System.currentTimeMillis());
+    }
+
+    /**
+     * Tinh chinh xac moc thoi gian (epoch ms) cua GIO CHAN tiep theo:
+     * 00:00:00.000, 02:00:00.000, 04:00:00.000, ..., 22:00:00.000, 00:00:00.000 (ngay ke).
+     */
+    public static long computeNextEvenHourEpochMs(long nowEpochMs) {
+        Calendar next = Calendar.getInstance();
+        next.setTimeInMillis(nowEpochMs);
+        next.set(Calendar.MILLISECOND, 0);
+        next.set(Calendar.SECOND, 0);
+        next.set(Calendar.MINUTE, 0);
+        int curHour = next.get(Calendar.HOUR_OF_DAY);
+        int step = StaffConfig.OTA_EVEN_HOUR_STEP;
+        int hoursToAdd = step - (curHour % step);
+        next.add(Calendar.HOUR_OF_DAY, hoursToAdd);
+        return next.getTimeInMillis();
+    }
+
+    public static long computeDelayToNextEvenHourMs() {
+        long now = System.currentTimeMillis();
+        long nextMs = computeNextEvenHourEpochMs(now);
+        return Math.max(5000L, nextMs - now);
+    }
+
+    public static String formatNextEvenHourDisplay() {
+        long nextMs = computeNextEvenHourEpochMs(System.currentTimeMillis());
+        return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(nextMs));
+    }
+
+    public static boolean isCurrentEvenHourSlotChecked(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        String savedSlot = prefs(ctx).getString(KEY_LAST_CHECKED_EVEN_SLOT, "");
+        return computeCurrentEvenHourSlotKey().equals(savedSlot);
+    }
+
+    public static void markCurrentEvenHourSlotChecked(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        prefs(ctx).edit()
+                .putString(KEY_LAST_CHECKED_EVEN_SLOT, computeCurrentEvenHourSlotKey())
+                .putLong(KEY_LAST_AUTO_CHECK_MS, System.currentTimeMillis())
+                .putString(KEY_LAST_CHECK_DISPLAY, nowLocalHm())
+                .apply();
+    }
+
+    /**
+     * Dat lich JobScheduler he thong chay ngam dung moc gio chan ke tiep (00:00, 02:00, 04:00...).
+     */
+    public static void scheduleNextEvenHourBackgroundCheck(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) {
+                return;
+            }
+            long minLatencyMs = computeDelayToNextEvenHourMs();
+            ComponentName serviceComp = new ComponentName(ctx, OtaEvenHourJobService.class);
+            JobInfo jobInfo = new JobInfo.Builder(JOB_ID_EVEN_HOUR_OTA, serviceComp)
+                    .setMinimumLatency(minLatencyMs)
+                    .setOverrideDeadline(minLatencyMs + JOB_DEADLINE_WINDOW_MS)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build();
+            scheduler.schedule(jobInfo);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    public static boolean shouldRunSilentStartupCheck(Context ctx) {
+        OtaReleaseInfo cached = getCachedAvailableRelease(ctx);
+        if (cached != null && cached.isMandatory) {
+            return true;
+        }
+        return !isCurrentEvenHourSlotChecked(ctx);
+    }
+
+    public static boolean isOptionalUpdateDismissedForSession(Context ctx, int versionCode) {
+        if (ctx == null || versionCode <= 0) {
+            return false;
+        }
+        return prefs(ctx).getInt(KEY_DISMISSED_OPTIONAL_VERCODE, 0) == versionCode;
+    }
+
+    public static void markOptionalUpdateDismissed(Context ctx, int versionCode) {
+        if (ctx == null) {
+            return;
+        }
+        prefs(ctx).edit().putInt(KEY_DISMISSED_OPTIONAL_VERCODE, versionCode).apply();
+    }
+
+    /**
+     * Thuc thi kiem tra OTA ngam tai moc gio chan (tu JobService hoac bo hen gio trong ung dung).
+     */
+    public static CheckResult runSilentEvenHourCheck(Context ctx, boolean postNotificationIfFound) {
+        if (ctx == null) {
+            return new CheckResult(false, false, false, false, false, "NO_CONTEXT", "", null);
+        }
+        scheduleNextEvenHourBackgroundCheck(ctx);
+        SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(ctx);
+        boolean isEn = StaffConfig.isEnglish(ctx);
+        CheckResult res = checkForUpdate(ctx, sess, false, isEn);
+        if (res.ok) {
+            markCurrentEvenHourSlotChecked(ctx);
+        }
+        if (postNotificationIfFound && res.updateAvailable && res.releaseInfo != null) {
+            postSystemOtaNotificationIfNeeded(ctx, res.releaseInfo, isEn);
+        }
+        return res;
+    }
+
+    public static void postSystemOtaNotificationIfNeeded(Context ctx, OtaReleaseInfo release, boolean isEn) {
+        if (ctx == null || release == null || !AppPermissionsHelper.hasNotificationPermission(ctx)) {
+            return;
+        }
+        SharedPreferences sp = prefs(ctx);
+        int lastNotified = sp.getInt(KEY_LAST_NOTIFIED_VERCODE, 0);
+        if (!release.isMandatory && lastNotified == release.versionCode) {
+            return;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        OTA_NOTIF_CHANNEL_ID,
+                        isEn ? "An Nguyen Staff Software Updates" : "Cập nhật Phần mềm An Nguyên Staff",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription(isEn
+                        ? "Background even-hour OTA update notifications"
+                        : "Thông báo tự động khi có bản cập nhật mới theo khung giờ chẵn");
+                nm.createNotificationChannel(ch);
+            }
+
+            Intent openIntent = new Intent(ctx, MainActivity.class);
+            openIntent.putExtra(EXTRA_FROM_OTA_NOTIFICATION, true);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    ctx,
+                    OTA_NOTIF_ID,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            String title = release.isMandatory
+                    ? (isEn ? "⚠️ Mandatory Update v" + release.semVer : "⚠️ Bản cập nhật Bắt buộc v" + release.semVer)
+                    : (isEn ? "📲 New Update v" + release.semVer + " Ready" : "📲 Đã có bản cập nhật mới v" + release.semVer);
+            String body = isEn
+                    ? "Tap to verify RSA-2048 signature and install v" + release.semVer + " (" + release.formatFileSize() + ")."
+                    : "Chạm để mở ứng dụng, xác thực RSA-2048 và nâng cấp lên v" + release.semVer + " (" + release.formatFileSize() + ").";
+
+            Notification.Builder nb = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(ctx, OTA_NOTIF_CHANNEL_ID)
+                    : new Notification.Builder(ctx);
+
+            Notification notif = nb
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build();
+
+            nm.notify(OTA_NOTIF_ID, notif);
+            sp.edit().putInt(KEY_LAST_NOTIFIED_VERCODE, release.versionCode).apply();
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    // =========================================================================
+    // 2. Co che Kiem tra, Tai & Kiem dinh 4 Chot chan ANMAPK1
+    // =========================================================================
 
     private static String sanitizeApkFileName(String rawName, String semVer, int versionCode) {
         String cleanVer = (semVer == null || semVer.trim().isEmpty())
@@ -332,70 +547,19 @@ public final class OtaUpdateManager {
         }
     }
 
-    public static synchronized CooldownStatus getCooldownStatus(Context ctx) {
-        SharedPreferences sp = prefs(ctx);
-        String today = todayLocalYmd();
-        String savedDay = sp.getString(KEY_MANUAL_DAY_YMD, "");
-        int usedToday = sp.getInt(KEY_MANUAL_COUNT_TODAY, 0);
-        long cooldownUntil = sp.getLong(KEY_COOLDOWN_UNTIL_MS, 0L);
-
-        if (!today.equals(savedDay)) {
-            usedToday = 0;
-            cooldownUntil = 0L;
-            sp.edit()
-                    .putString(KEY_MANUAL_DAY_YMD, today)
-                    .putInt(KEY_MANUAL_COUNT_TODAY, 0)
-                    .putLong(KEY_COOLDOWN_UNTIL_MS, 0L)
-                    .apply();
-        }
-
-        int maxPerDay = StaffConfig.OTA_MAX_MANUAL_CHECKS_PER_DAY;
-        int nextMinutes = StaffConfig.OTA_BASE_COOLDOWN_MINUTES
-                + (usedToday * StaffConfig.OTA_STEP_COOLDOWN_MINUTES);
-
-        if (usedToday >= maxPerDay) {
-            return new CooldownStatus(false, true, usedToday, maxPerDay, 0L, nextMinutes);
-        }
-
-        long now = System.currentTimeMillis();
-        if (cooldownUntil > now) {
-            long remSec = (cooldownUntil - now + 999L) / 1000L;
-            return new CooldownStatus(false, false, usedToday, maxPerDay, remSec, nextMinutes);
-        }
-
-        return new CooldownStatus(true, false, usedToday, maxPerDay, 0L, nextMinutes);
-    }
-
-    private static synchronized void recordManualCheckConsumed(Context ctx) {
-        CooldownStatus current = getCooldownStatus(ctx);
-        int n = current.manualChecksUsedToday;
-        int waitMinutes = StaffConfig.OTA_BASE_COOLDOWN_MINUTES
-                + (n * StaffConfig.OTA_STEP_COOLDOWN_MINUTES);
-        long untilMs = System.currentTimeMillis() + (waitMinutes * 60L * 1000L);
-
-        prefs(ctx).edit()
-                .putString(KEY_MANUAL_DAY_YMD, todayLocalYmd())
-                .putInt(KEY_MANUAL_COUNT_TODAY, n + 1)
-                .putLong(KEY_COOLDOWN_UNTIL_MS, untilMs)
-                .putString(KEY_LAST_CHECK_DISPLAY, nowLocalHm())
-                .apply();
+    public static CooldownStatus getCooldownStatus(Context ctx) {
+        long remSec = computeDelayToNextEvenHourMs() / 1000L;
+        return new CooldownStatus(true, false, 0, 12, remSec, 120);
     }
 
     public static String getLastCheckTimeDisplay(Context ctx, boolean isEn) {
         String saved = prefs(ctx).getString(KEY_LAST_CHECK_DISPLAY, "");
         if (saved == null || saved.isEmpty()) {
-            return isEn ? "Not checked yet" : "Chưa kiểm tra phiên này";
+            return isEn
+                    ? ("Next auto-check at " + formatNextEvenHourDisplay())
+                    : ("Tự kiểm tra lúc " + formatNextEvenHourDisplay());
         }
         return saved;
-    }
-
-    public static boolean shouldRunSilentStartupCheck(Context ctx) {
-        OtaReleaseInfo cached = getCachedAvailableRelease(ctx);
-        if (cached != null && cached.isMandatory) {
-            return true;
-        }
-        long lastAuto = prefs(ctx).getLong(KEY_LAST_AUTO_CHECK_MS, 0L);
-        return (System.currentTimeMillis() - lastAuto) >= AUTO_CHECK_MIN_INTERVAL_MS;
     }
 
     public static OtaReleaseInfo getCachedAvailableRelease(Context ctx) {
@@ -432,41 +596,10 @@ public final class OtaUpdateManager {
             boolean isManualPress,
             boolean isEn) {
 
-        if (isManualPress) {
-            CooldownStatus cd = getCooldownStatus(ctx);
-            if (cd.dailyLimitReached) {
-                return new CheckResult(
-                        false,
-                        false,
-                        false,
-                        true,
-                        false,
-                        "DAILY_LIMIT_REACHED",
-                        isEn ? "Daily manual OTA check limit reached (10/10). Automatic checks remain active."
-                                : "Đã đạt giới hạn 10/10 lần bấm kiểm tra OTA thủ công trong ngày. Chế độ kiểm tra tự động vẫn hoạt động.",
-                        getCachedAvailableRelease(ctx)
-                );
-            }
-            if (!cd.canManualCheckNow) {
-                return new CheckResult(
-                        false,
-                        false,
-                        false,
-                        true,
-                        false,
-                        "COOLDOWN_ACTIVE",
-                        (isEn ? "Progressive server-protection cooldown active. Please wait "
-                                : "Đang trong chu kỳ chờ bảo vệ hạn mức máy chủ. Vui lòng đợi ")
-                                + cd.formatRemainingMmSs(),
-                        getCachedAvailableRelease(ctx)
-                );
-            }
-            recordManualCheckConsumed(ctx);
-        } else {
-            prefs(ctx).edit()
-                    .putLong(KEY_LAST_AUTO_CHECK_MS, System.currentTimeMillis())
-                    .apply();
-        }
+        scheduleNextEvenHourBackgroundCheck(ctx);
+        prefs(ctx).edit()
+                .putLong(KEY_LAST_AUTO_CHECK_MS, System.currentTimeMillis())
+                .apply();
 
         try {
             JSONObject req = new JSONObject();
@@ -488,7 +621,7 @@ public final class OtaUpdateManager {
             }
 
             JSONObject resp = RelayApiClient.postJsonToRelay(ctx, req);
-            prefs(ctx).edit().putString(KEY_LAST_CHECK_DISPLAY, nowLocalHm()).apply();
+            markCurrentEvenHourSlotChecked(ctx);
 
             String code = resp.optString("code", resp.optString("errorCode", "")).trim();
             String errMsg = resp.optString("error", resp.optString("message", "")).trim();
@@ -524,8 +657,7 @@ public final class OtaUpdateManager {
                         false,
                         true,
                         "STAGE4_CHANNEL_PENDING",
-                        isEn ? "Running latest v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Relay reachable (syncing channel Staff_Apk_Releases)."
-                                : "Đang ở bản mới nhất v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Kết nối Relay thông suốt (kênh Staff_Apk_Releases chưa có bản phát hành mới hơn).",
+                        "",
                         null
                 );
             }
@@ -559,8 +691,8 @@ public final class OtaUpdateManager {
                         false,
                         false,
                         "UP_TO_DATE",
-                        isEn ? "You are on the latest published version v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ")."
-                                : "Điện thoại đang chạy phiên bản mới nhất v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ").",
+                        isEn ? "Latest version v" + StaffConfig.APP_SEMVER + "."
+                                : "Đang ở phiên bản mới nhất v" + StaffConfig.APP_SEMVER + ".",
                         null
                 );
             }
@@ -573,55 +705,66 @@ public final class OtaUpdateManager {
                         false,
                         false,
                         "PACKAGE_ID_MISMATCH",
-                        isEn ? "Blocked foreign package ID on OTA channel: " + candidate.packageId
-                                : "Đã chặn gói APK khác mã định danh trên kênh OTA: " + candidate.packageId,
+                        isEn ? "Blocked foreign package ID: " + candidate.packageId
+                                : "Đã chặn gói APK khác mã định danh: " + candidate.packageId,
                         null
                 );
             }
 
-            if (!candidate.rsaSignatureB64u.isEmpty()
-                    && !candidate.sha256HexUpper.isEmpty()
-                    && candidate.fileSizeBytes > 0L) {
-                try {
-                    boolean sigValid = StaffConfig.verifyOtaPackageSignature(
-                            ctx,
-                            candidate.versionCode,
-                            candidate.semVer,
-                            candidate.sha256HexUpper,
-                            candidate.fileSizeBytes,
-                            candidate.rsaSignatureB64u
-                    );
-                    if (!sigValid) {
-                        return new CheckResult(
-                                false,
-                                false,
-                                false,
-                                false,
-                                false,
-                                "MANIFEST_RSA_INVALID",
-                                isEn ? "Rejected OTA manifest: RSA-2048 (ANMAPK1) signature mismatch."
-                                        : "Từ chối bản cập nhật: Chữ ký số RSA-2048 (ANMAPK1) trên thông tin phát hành không hợp lệ.",
-                                null
-                        );
-                    }
-                } catch (GeneralSecurityException secEx) {
+            if (candidate.rsaSignatureB64u.isEmpty()
+                    || candidate.sha256HexUpper.length() != 64
+                    || candidate.fileSizeBytes <= 0L) {
+                return new CheckResult(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "MISSING_CRYPTO_METADATA",
+                        isEn ? "Ignored unsigned OTA record." : "Bỏ qua bản ghi OTA chưa ký số ANMAPK1.",
+                        null
+                );
+            }
+
+            try {
+                boolean sigValid = StaffConfig.verifyOtaPackageSignature(
+                        ctx,
+                        candidate.versionCode,
+                        candidate.semVer,
+                        candidate.sha256HexUpper,
+                        candidate.fileSizeBytes,
+                        candidate.rsaSignatureB64u
+                );
+                if (!sigValid) {
                     return new CheckResult(
                             false,
                             false,
                             false,
                             false,
                             false,
-                            "RSA_KEY_ERROR",
-                            (isEn ? "RSA-2048 verification error: " : "Lỗi khóa công khai RSA-2048: ") + secEx.getMessage(),
+                            "MANIFEST_RSA_INVALID",
+                            isEn ? "Rejected OTA manifest: RSA-2048 (ANMAPK1) signature mismatch."
+                                    : "Từ chối bản cập nhật: Chữ ký số RSA-2048 (ANMAPK1) không khớp.",
                             null
                     );
                 }
+            } catch (GeneralSecurityException secEx) {
+                return new CheckResult(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "RSA_KEY_ERROR",
+                        (isEn ? "RSA-2048 verification error: " : "Lỗi khóa công khai RSA-2048: ") + secEx.getMessage(),
+                        null
+                );
             }
 
             saveCachedRelease(ctx, candidate);
             String msg = isEn
-                    ? "New update v" + candidate.semVer + " (Build " + candidate.versionCode + ") is ready to download."
-                    : "Đã có bản cập nhật mới v" + candidate.semVer + " (Build " + candidate.versionCode + ") sẵn sàng tải về.";
+                    ? "New update v" + candidate.semVer + " (Build " + candidate.versionCode + ") is ready."
+                    : "Đã có bản cập nhật mới v" + candidate.semVer + " (Build " + candidate.versionCode + ").";
             return new CheckResult(
                     true,
                     true,
@@ -641,7 +784,7 @@ public final class OtaUpdateManager {
                     false,
                     false,
                     "NETWORK_ERROR",
-                    (isEn ? "Cannot check OTA server: " : "Không thể kết nối máy chủ OTA: ") + netEx.getMessage(),
+                    (isEn ? "Cannot reach OTA Relay: " : "Không kết nối được máy chủ OTA: ") + netEx.getMessage(),
                     getCachedAvailableRelease(ctx)
             );
         }
@@ -886,7 +1029,7 @@ public final class OtaUpdateManager {
         if (listener != null) {
             listener.onProgress(0L, release.fileSizeBytes, 15,
                     isEn ? "Requesting encrypted APK from An Nguyen Private Drive..."
-                            : "Đang yêu cầu gói APK từ kho Google Drive riêng tư An Nguyên...");
+                            : "Đang tải gói APK từ kho Google Drive riêng tư An Nguyên...");
         }
 
         JSONObject req = new JSONObject();
@@ -975,8 +1118,8 @@ public final class OtaUpdateManager {
         try (FileInputStream fis = new FileInputStream(apkFile)) {
             if (fis.read(head) != 4
                     || head[0] != 0x50 || head[1] != 0x4B || head[2] != 0x03 || head[3] != 0x04) {
-                return isEn ? "Gate 1 Failed: File does not have a valid Android APK (ZIP PK) header."
-                        : "Chốt chặn 1 thất bại: Tệp tải về không đúng định dạng nhị phân Android APK (PK).";
+                return isEn ? "Gate 1 Failed: Invalid Android APK (ZIP PK) header."
+                        : "Chốt chặn 1 thất bại: Tệp tải về không đúng định dạng Android APK (PK).";
             }
         } catch (IOException e) {
             return (isEn ? "Gate 1 I/O Error: " : "Lỗi đọc tệp kiểm định: ") + e.getMessage();
@@ -998,8 +1141,8 @@ public final class OtaUpdateManager {
 
         if (!actualSha256.equalsIgnoreCase(release.sha256HexUpper)) {
             return isEn
-                    ? ("Gate 3 Failed: SHA-256 hash mismatch! File was altered in transit.")
-                    : ("Chốt chặn 3 thất bại: Mã băm SHA-256 không khớp! Gói tải về đã bị biến đổi trên đường truyền.");
+                    ? "Gate 3 Failed: SHA-256 hash mismatch!"
+                    : "Chốt chặn 3 thất bại: Mã băm SHA-256 không khớp!";
         }
 
         try {
@@ -1013,11 +1156,11 @@ public final class OtaUpdateManager {
             );
             if (!sigOk) {
                 return isEn
-                        ? "Gate 4 Failed: Invalid ANMAPK1 RSA-2048 digital signature! Installation aborted."
-                        : "Chốt chặn 4 thất bại: Chữ ký số RSA-2048 (ANMAPK1) không hợp lệ! Đã hủy cài đặt để bảo vệ điện thoại.";
+                        ? "Gate 4 Failed: Invalid ANMAPK1 RSA-2048 digital signature!"
+                        : "Chốt chặn 4 thất bại: Chữ ký số RSA-2048 (ANMAPK1) không hợp lệ!";
             }
         } catch (GeneralSecurityException secEx) {
-            return (isEn ? "Gate 4 RSA Key Error: " : "Chốt chặn 4 — Lỗi xác thực khóa RSA-2048: ") + secEx.getMessage();
+            return (isEn ? "Gate 4 RSA Key Error: " : "Chốt chặn 4 — Lỗi khóa RSA-2048: ") + secEx.getMessage();
         }
 
         return null;
@@ -1132,45 +1275,8 @@ public final class OtaUpdateManager {
     }
 
     public static String buildDiagnosticSummary(Context ctx, boolean isEn) {
-        boolean rsaReady;
-        String rsaStatus;
-        try {
-            StaffConfig.parseRsaPublicKey(StaffConfig.getConfiguredRsaPublicKeyRaw(ctx));
-            rsaReady = true;
-            rsaStatus = isEn ? "READY (2048-bit RSA Public Key valid)" : "HỢP LỆ (Đã nạp khóa công khai RSA-2048)";
-        } catch (GeneralSecurityException e) {
-            rsaReady = false;
-            rsaStatus = (isEn ? "ERROR: " : "LỖI: ") + e.getMessage();
-        }
-
-        boolean installPerm = canInstallPackagesNow(ctx);
-        CooldownStatus cd = getCooldownStatus(ctx);
-        String sampleCanonical = StaffConfig.buildCanonicalOtaSigningPayload(
-                StaffConfig.APP_VERSION_CODE + 1,
-                StaffConfig.APP_SEMVER,
-                "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
-                215040L
-        );
-
-        if (isEn) {
-            return "OTA CHANNEL DIAGNOSTICS (" + StaffConfig.OTA_RELEASE_CHANNEL + ")\n"
-                    + "• Package ID: " + StaffConfig.APP_PACKAGE_ID + "\n"
-                    + "• Installed Version: v" + StaffConfig.APP_SEMVER + " (versionCode " + StaffConfig.APP_VERSION_CODE + ")\n"
-                    + "• Relay Endpoint: " + "Embedded XOR An Nguyen WebScript (Locked Default)" + "\n"
-                    + "• RSA-2048 Verifier: " + (rsaReady ? "✓ " : "✗ ") + rsaStatus + "\n"
-                    + "• Install Permission: " + (installPerm ? "✓ Allowed" : "⚠ Needs 1-time toggle in Settings") + "\n"
-                    + "• Manual Check Quota Today: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
-                    + " (Next cooldown: " + cd.nextCooldownMinutes + " min)\n\n"
-                    + "Canonical Signing Format:\n" + sampleCanonical;
-        }
-        return "CHẨN ĐOÁN KÊNH CẬP NHẬT OTA (" + StaffConfig.OTA_RELEASE_CHANNEL + ")\n"
-                + "• Mã gói ứng dụng: " + StaffConfig.APP_PACKAGE_ID + "\n"
-                + "• Phiên bản hiện tại: v" + StaffConfig.APP_SEMVER + " (versionCode " + StaffConfig.APP_VERSION_CODE + ")\n"
-                + "• Máy chủ Relay: " + "Cổng WebScript An Nguyên mặc định (nhúng XOR cố định)" + "\n"
-                + "• Khóa xác thực RSA-2048: " + (rsaReady ? "✓ " : "✗ ") + rsaStatus + "\n"
-                + "• Quyền cài đặt gói nội bộ: " + (installPerm ? "✓ Đã cấp phép" : "⚠ Cần gạt bật 1 lần khi cài bản mới") + "\n"
-                + "• Lượt bấm kiểm tra hôm nay: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
-                + " (Chu kỳ chờ kế tiếp: " + cd.nextCooldownMinutes + " phút)\n\n"
-                + "Cấu trúc chuỗi ký chuẩn ANMAPK1:\n" + sampleCanonical;
+        return "Silent Even-Hour OTA Schedule (" + StaffConfig.OTA_RELEASE_CHANNEL + "): "
+                + (isEn ? "Next check at " : "Mốc kiểm tra kế tiếp: ")
+                + formatNextEvenHourDisplay();
     }
 }
