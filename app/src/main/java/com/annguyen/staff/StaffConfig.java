@@ -72,9 +72,12 @@ public final class StaffConfig {
     };
 
     private static final int[] EMBEDDED_TOKEN_XOR = new int[]{
-            0x0E, 0x60, 0xCB, 0x72, 0xE8, 0xEF, 0x69, 0xC8,
+            0x19, 0x62, 0xD0, 0x72, 0xE8, 0xEF, 0x69, 0xC8,
             0x82, 0x18, 0xFD
     };
+
+    private static final String RETIRED_TOKEN_V1_SHA256 =
+            "578D6CD1D6DB1B78144B3B9E2CF829CC85CDBAD4F81E2B7BAFFC7E0142A75967";
 
     private StaffConfig() {}
 
@@ -165,7 +168,11 @@ public final class StaffConfig {
     public static String getActiveRelayToken(Context ctx) {
         String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_TOKEN, "");
         if (custom != null && !custom.trim().isEmpty()) {
-            return custom.trim();
+            String trimmed = custom.trim();
+            if (!RETIRED_TOKEN_V1_SHA256.equals(sha256HexUpper(trimmed.getBytes(StandardCharsets.UTF_8)))) {
+                return trimmed;
+            }
+            prefs(ctx).edit().remove(KEY_CUSTOM_RELAY_TOKEN).apply();
         }
         return getDefaultRelayToken();
     }
