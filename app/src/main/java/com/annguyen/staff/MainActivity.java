@@ -35,7 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 1.3 - v1.0.0 Build 1):
+ * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 2.3 - v1.1.0 Build 2):
  * - Song ngu Viet / Anh, toi uu thao tac 1 tay tren man hinh doc.
  * - Thanh chuyen doi nhanh 2 phap nhan: An Nguyen (0317818605) <-> Nam Thanh (0318438162).
  * - Trung tam Cap nhat OTA (Staff_Apk_Releases): tu kiem tra ngam + nut bam thu cong chu ky cho
@@ -102,6 +102,7 @@ public final class MainActivity extends Activity {
         uiHandler.post(cooldownCountdownRunnable);
 
         verifyRemoteSessionHeartbeat();
+        warmUpCsTechWorkspaceSnapshot();
 
         OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
         if (cachedRel != null && cachedRel.isMandatory) {
@@ -204,6 +205,44 @@ public final class MainActivity extends Activity {
                         }
                     });
                 }
+            }
+        });
+    }
+
+    private void warmUpCsTechWorkspaceSnapshot() {
+        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
+        if (sess == null) {
+            return;
+        }
+        if (!StaffConfig.ROLE_STAFF_TECH_CS.equals(sess.role)
+                && !StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
+            return;
+        }
+        if (RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity) != null) {
+            return;
+        }
+        final boolean isEn = StaffConfig.isEnglish(this);
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final StaffModels.CsTechWorkspaceSnapshot snap =
+                        RelayApiClient.fetchCsTechWorkspace(MainActivity.this, sess, sess.activeEntity, false, isEn);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) {
+                            return;
+                        }
+                        if (snap.sessionRevoked) {
+                            SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                            redirectToAuth(false, snap.message);
+                            return;
+                        }
+                        if (snap.ok) {
+                            rebuildWorkspaceUi();
+                        }
+                    }
+                });
             }
         });
     }
@@ -1042,38 +1081,171 @@ public final class MainActivity extends Activity {
         return card;
     }
 
+    private void openDriveVoucherScreen(int initialMode) {
+        Intent i = new Intent(this, DriveVoucherActivity.class);
+        i.putExtra(DriveVoucherActivity.EXTRA_INITIAL_MODE, initialMode);
+        startActivity(i);
+    }
+
+    private void openCsTechLookupAtTab(int initialTab) {
+        Intent i = new Intent(this, CsTechLookupActivity.class);
+        i.putExtra(CsTechLookupActivity.EXTRA_INITIAL_TAB, initialTab);
+        startActivity(i);
+    }
+
     private View buildCsTechWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
         LinearLayout card = createCardContainer();
         card.addView(createSectionTitle(isEn
                 ? "🛠️ Sales, Customer Support & Technical Desk"
                 : "🛠️ Phân khu Kinh doanh · CSKH · Kỹ thuật tại nhà"));
 
-        card.addView(createModuleTile(
+        StaffModels.CsTechWorkspaceSnapshot snap = RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
+        int openQ = (snap != null && snap.ok) ? snap.getTotalOpenQueueCount() : 0;
+        int remSeats = (snap != null && snap.ok) ? snap.totalRemainingBatchSeats : 0;
+        int warCnt = (snap != null && snap.ok) ? snap.warrantiesCount : 0;
+
+        if (snap != null && snap.ok) {
+            TextView tvSnap = new TextView(this);
+            tvSnap.setTextColor(COLOR_TEXT_DARK);
+            tvSnap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+            tvSnap.setBackground(roundedBox(Color.parseColor("#EDF7F9"), 9, Color.parseColor("#B4DCE6"), 1));
+            tvSnap.setPadding(dp(11), dp(8), dp(11), dp(8));
+            LinearLayout.LayoutParams lpSnap = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpSnap.topMargin = dp(8);
+            tvSnap.setLayoutParams(lpSnap);
+            String srcTag = snap.offlineDemoData
+                    ? (isEn ? "[Test Data]" : "[Dữ liệu Kiểm thử]")
+                    : (isEn ? "[Live Sheets]" : "[Trực tuyến]");
+            tvSnap.setText((isEn
+                    ? "📡 Active " + srcTag + " · Open Queue: " + openQ
+                      + " | Remaining Batch Seats: " + remSeats
+                      + " | Serial Warranties: " + warCnt
+                    : "📡 Đã đồng bộ " + srcTag + " · Hồ sơ mở: " + openQ
+                      + " | Suất Lô còn: " + remSeats
+                      + " | Máy BH Serial: " + warCnt));
+            card.addView(tvSnap);
+        }
+
+        View tileQueue = createModuleTile(
                 isEn ? "📋 License Queue (Requests_Queue) & ANM-... Lookup"
                         : "📋 Hàng đợi Yêu cầu Bản quyền (Requests_Queue) & Mã máy ANM-...",
-                isEn ? "Check activation status, trial expiry, BASIC/PRO1/PRO2 tier & submit notes for Manager approval."
-                        : "Tra trạng thái kích hoạt mã thiết bị ANM-..., hạn dùng thử, gói BASIC/PRO1/PRO2 và trình Quản lý duyệt.",
-                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+                isEn ? "Search ANM-..., check activation/PC swap, copy Zalo reply & Escalate to Manager."
+                        : "Tìm mã thiết bị ANM-..., kiểm tra trạng thái/đổi PC, chép Zalo và Trình Quản lý duyệt.",
+                snap != null && snap.ok
+                        ? (isEn ? ("OPEN · " + openQ) : ("MỞ · " + openQ + " HỒ SƠ"))
+                        : (isEn ? "READY · v1.1.0" : "MỞ NGAY"),
                 isEn
-        ));
+        );
+        tileQueue.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCsTechLookupAtTab(CsTechLookupActivity.TAB_ALL_QUEUE);
+            }
+        });
+        card.addView(tileQueue);
 
-        card.addView(createModuleTile(
+        View tileBatch = createModuleTile(
                 isEn ? "🏥 Multi-Seat Batch Contracts & Hardware Serial Warranty"
                         : "🏥 Kiểm tra Số suất Hợp đồng Lô & Sổ Bảo hành Serial Thiết bị",
-                isEn ? "Inspect remaining hospital batch seats & medical equipment serial warranty dates."
+                isEn ? "Inspect remaining hospital batch seats & clinical device serial warranty dates."
                         : "Xem số máy còn lại của Mã Hợp đồng Lô chuỗi/bệnh viện và tra hạn bảo hành tem Serial.",
-                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+                snap != null && snap.ok
+                        ? (isEn ? (remSeats + " SEATS LEFT") : ("CÒN " + remSeats + " SUẤT"))
+                        : (isEn ? "READY · v1.1.0" : "TRA CỨU"),
                 isEn
-        ));
+        );
+        tileBatch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCsTechLookupAtTab(CsTechLookupActivity.TAB_BATCHES);
+            }
+        });
+        card.addView(tileBatch);
 
-        card.addView(createModuleTile(
-                isEn ? "📸 Snap Handover / Serial Voucher Straight to Google Drive"
-                        : "📸 Chụp Biên bản Bàn giao / Tem Serial đẩy thẳng Google Drive",
-                isEn ? "Auto-routes photos from phone camera into Entity -> Year -> Customer folder on Drive."
-                        : "Chụp ảnh chứng từ từ điện thoại lưu tự động vào đúng cây thư mục Công ty ➔ Năm ➔ Khách hàng.",
-                isEn ? "Stage 2 · v1.1.0" : "GĐ 2 · v1.1.0",
+        LinearLayout quickSubRow = new LinearLayout(this);
+        quickSubRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpSubRow = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpSubRow.topMargin = dp(8);
+        quickSubRow.setLayoutParams(lpSubRow);
+
+        Button btnOpenTrials = createSecondaryActionBtn(
+                isEn ? "⏳ 30-Day Trials" : "⏳ Sổ Dùng thử 30N"
+        );
+        btnOpenTrials.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCsTechLookupAtTab(CsTechLookupActivity.TAB_TRIALS);
+            }
+        });
+
+        Button btnOpenWarranty = createSecondaryActionBtn(
+                isEn ? ("🔖 Serial Warranty (" + warCnt + ")") : ("🔖 Bảo hành Serial (" + warCnt + ")")
+        );
+        btnOpenWarranty.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCsTechLookupAtTab(CsTechLookupActivity.TAB_WARRANTIES);
+            }
+        });
+
+        LinearLayout.LayoutParams lpHalfL = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lpHalfL.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpHalfR = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        quickSubRow.addView(btnOpenTrials, lpHalfL);
+        quickSubRow.addView(btnOpenWarranty, lpHalfR);
+        card.addView(quickSubRow);
+
+        View tileDrive = createModuleTile(
+                isEn ? "📸 Tax ID Lookup & Snap Handover / Serial Voucher to Drive"
+                        : "📸 Tra cứu MST & Chụp Biên bản Bàn giao / Tem Serial đẩy Drive",
+                isEn ? "Verify Modulo-11 Tax ID / DVQHNS, compress photos in RAM & push into Entity -> Year -> Customer."
+                        : "Tra cứu MST/ĐVQHNS chuẩn NFC, tự nén ảnh JPEG trên RAM và đẩy vào Công ty ➔ Năm ➔ Khách hàng.",
+                isEn ? "ACTIVE · v1.1.0" : "MỞ NGAY",
                 isEn
-        ));
+        );
+        tileDrive.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openDriveVoucherScreen(DriveVoucherActivity.MODE_DRIVE_UPLOAD);
+            }
+        });
+        card.addView(tileDrive);
+
+        LinearLayout driveSubRow = new LinearLayout(this);
+        driveSubRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpDriveSub = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpDriveSub.topMargin = dp(8);
+        driveSubRow.setLayoutParams(lpDriveSub);
+
+        Button btnOpenTaxMode = createSecondaryActionBtn(
+                isEn ? "🏛️ Tax / DVQHNS Lookup" : "🏛️ Tra cứu & Chuẩn MST"
+        );
+        btnOpenTaxMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openDriveVoucherScreen(DriveVoucherActivity.MODE_TAX_LOOKUP);
+            }
+        });
+
+        Button btnOpenSnapMode = createSecondaryActionBtn(
+                isEn ? "📸 Snap BBNT / Serial" : "📸 Chụp BBNT / Serial"
+        );
+        btnOpenSnapMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openDriveVoucherScreen(DriveVoucherActivity.MODE_DRIVE_UPLOAD);
+            }
+        });
+
+        LinearLayout.LayoutParams lpDhL = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lpDhL.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpDhR = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        driveSubRow.addView(btnOpenTaxMode, lpDhL);
+        driveSubRow.addView(btnOpenSnapMode, lpDhR);
+        card.addView(driveSubRow);
 
         Button btnQuickTechGuide = createSecondaryActionBtn(isEn
                 ? "💬 Copy Customer Hardware-ID Guide for Zalo"

@@ -1147,7 +1147,7 @@ public final class OtaUpdateManager {
         CooldownStatus cd = getCooldownStatus(ctx);
         String sampleCanonical = StaffConfig.buildCanonicalOtaSigningPayload(
                 StaffConfig.APP_VERSION_CODE + 1,
-                "1.1.0",
+                "1.2.0",
                 "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
                 215040L
         );

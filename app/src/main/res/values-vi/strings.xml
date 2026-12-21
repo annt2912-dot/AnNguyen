@@ -9,4 +9,8 @@
     <string name="ota_btn_install_now">Tải &amp; Cài đặt Bản cập nhật</string>
     <string name="ota_badge_mandatory">BẮT BUỘC</string>
     <string name="ota_badge_optional">TÙY CHỌN</string>
+    <string name="cstech_screen_title">Tra cứu CSKH &amp; Kỹ thuật tại nhà</string>
+    <string name="cstech_btn_escalate">Trình Quản lý duyệt</string>
+    <string name="drive_voucher_title">Tra cứu MST &amp; Chứng từ Google Drive</string>
+    <string name="drive_btn_upload">Đẩy Chứng từ lên Google Drive</string>
 </resources>

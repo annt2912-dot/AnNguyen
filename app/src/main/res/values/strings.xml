@@ -9,4 +9,8 @@
     <string name="ota_btn_install_now">Download &amp; Install Update</string>
     <string name="ota_badge_mandatory">MANDATORY</string>
     <string name="ota_badge_optional">OPTIONAL</string>
+    <string name="cstech_screen_title">CS &amp; Technical Lookup Desk</string>
+    <string name="cstech_btn_escalate">Escalate to Manager</string>
+    <string name="drive_voucher_title">Tax ID &amp; Google Drive Vouchers</string>
+    <string name="drive_btn_upload">Push Voucher to Google Drive</string>
 </resources>
