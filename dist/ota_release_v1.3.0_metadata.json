@@ -1,0 +1,14 @@
+{
+  "channel": "Staff_Apk_Releases",
+  "packageId": "com.annguyen.staff",
+  "versionCode": 4,
+  "semVer": "1.3.0",
+  "fileName": "AnNguyen_Staff_v1.3.0_Official.apk",
+  "fileSizeBytes": 322116,
+  "sha256HexUpper": "6491D165C66A730027A8142B4227CEBCA1F2030793C82669E572DB13CF612018",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|4|1.3.0|6491D165C66A730027A8142B4227CEBCA1F2030793C82669E572DB13CF612018|322116",
+  "builtAtUtc": "2026-12-21 07:34:11 UTC",
+  "isMandatory": false,
+  "notesVi": "• Bản phát hành chính thức v1.3.0_Official (Build 4) đồng bộ toàn trình với Backend Giai đoạn 4\n• Hộp việc To-Do Inbox 1 chạm nhảy thẳng tới bản ghi & Tổng quan dòng tiền 2 Pháp nhân (An Nguyên + Nam Thanh)\n• Đầy đủ 3 phân khu: CSKH/Kỹ thuật (Requests_Queue, HĐ Lô, Bảo hành Serial, Chụp BBNT Drive) · Kế toán (ACB/MB, Tax_Ledger_KCT, đẩy nháp einvoice.com.vn) · Quản lý (Ký số PIN ANM4 0 lưu trữ, Đổi PC 0 đ, Hợp đồng Word A4)\n• Hỗ trợ quản lý thiết bị nhân viên từ xa (Staff_Devices_Sessions), nhật ký Audit_Logs & kênh OTA riêng Staff_Apk_Releases",
+  "notesEn": "• Official Production Release v1.3.0_Official (Build 4) synchronized end-to-end with Stage 4 Cloud Backend\n• Top Role-Based To-Do Inbox (1-tap record deep-links) & Dual-Entity Cashflow Snapshot (An Nguyen + Nam Thanh)\n• Complete 3-Role Workspace: CS/Technical · Accounting & 50-col KCT E-Invoice · Manager Zero-Storage PIN Signing & Word A4 PDF\n• Remote device revocation (Staff_Devices_Sessions), immutable Audit_Logs & isolated Staff_Apk_Releases OTA channel"
+}

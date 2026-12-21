@@ -50,6 +50,8 @@ public final class CsTechLookupActivity extends Activity {
 
     public static final String EXTRA_INITIAL_TAB = "initial_tab";
     public static final String EXTRA_INITIAL_QUERY = "initial_query";
+    public static final String EXTRA_FOCUS_RECORD_ID = "focus_record_id";
+    public static final String EXTRA_AUTO_OPEN_NEW_PROPOSAL = "auto_open_new_proposal";
 
     public static final int TAB_ALL_QUEUE = 0;
     public static final int TAB_OPEN_PENDING = 1;
@@ -80,6 +82,8 @@ public final class CsTechLookupActivity extends Activity {
 
     private int activeTab = TAB_ALL_QUEUE;
     private String currentSearchQuery = "";
+    private String pendingFocusRecordId = "";
+    private boolean pendingAutoOpenNewProposal = false;
     private volatile boolean loadingSnapshot = false;
     private StaffModels.CsTechWorkspaceSnapshot currentSnapshot = null;
 
@@ -113,6 +117,15 @@ public final class CsTechLookupActivity extends Activity {
             if (initQ != null) {
                 currentSearchQuery = initQ.trim();
             }
+            if (savedInstanceState == null) {
+                if (intent.getBooleanExtra(EXTRA_AUTO_OPEN_NEW_PROPOSAL, false)) {
+                    pendingAutoOpenNewProposal = true;
+                }
+                String focusRec = intent.getStringExtra(EXTRA_FOCUS_RECORD_ID);
+                if (focusRec != null) {
+                    pendingFocusRecordId = focusRec.trim();
+                }
+            }
         }
 
         buildScreenSkeleton();
@@ -132,12 +145,27 @@ public final class CsTechLookupActivity extends Activity {
             return;
         }
         refreshHeaderForSession(sess);
+        if (pendingAutoOpenNewProposal) {
+            pendingAutoOpenNewProposal = false;
+            showCreateProposalDialog(
+                    StaffModels.REQ_TYPE_NEW,
+                    "",
+                    "",
+                    "",
+                    "",
+                    StaffModels.TIER_PRO1,
+                    "",
+                    "",
+                    ""
+            );
+        }
 
         StaffModels.CsTechWorkspaceSnapshot cached =
                 RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
         if (cached != null && cached.ok) {
             currentSnapshot = cached;
             refreshFilterChipsAndResults();
+            checkPendingFocusRecordDialog();
             loadWorkspaceAsync(false);
         } else {
             loadWorkspaceAsync(true);
@@ -505,6 +533,39 @@ public final class CsTechLookupActivity extends Activity {
         }
     }
 
+    private void checkPendingFocusRecordDialog() {
+        if (pendingFocusRecordId == null || pendingFocusRecordId.isEmpty()
+                || currentSnapshot == null || !currentSnapshot.ok) {
+            return;
+        }
+        String target = pendingFocusRecordId;
+        pendingFocusRecordId = "";
+        for (StaffModels.LicenseRequestItem r : currentSnapshot.requests) {
+            if (target.equalsIgnoreCase(r.requestId) || target.equalsIgnoreCase(r.deviceCode)) {
+                showLicenseRequestDetailDialog(r);
+                return;
+            }
+        }
+        for (StaffModels.TrialRegistryItem tr : currentSnapshot.trials) {
+            if (target.equalsIgnoreCase(tr.trialId) || target.equalsIgnoreCase(tr.deviceCode)) {
+                showTrialDetailDialog(tr);
+                return;
+            }
+        }
+        for (StaffModels.BatchContractItem bc : currentSnapshot.batches) {
+            if (target.equalsIgnoreCase(bc.batchCode) || target.equalsIgnoreCase(bc.contractNo)) {
+                showBatchContractDetailDialog(bc);
+                return;
+            }
+        }
+        for (StaffModels.EquipmentWarrantyItem wr : currentSnapshot.warranties) {
+            if (target.equalsIgnoreCase(wr.serialNumber) || target.equalsIgnoreCase(wr.warrantyId)) {
+                showWarrantyDetailDialog(wr);
+                return;
+            }
+        }
+    }
+
     private void showInlineBanner(String text, boolean isError) {
         if (tvInlineFeedback == null) {
             return;
@@ -564,6 +625,7 @@ public final class CsTechLookupActivity extends Activity {
                         if (snap.ok) {
                             currentSnapshot = snap;
                             refreshFilterChipsAndResults();
+                            checkPendingFocusRecordDialog();
                         } else {
                             showInlineBanner(snap.message, true);
                         }
@@ -1127,6 +1189,58 @@ public final class CsTechLookupActivity extends Activity {
             }
         });
         box.addView(btnAttachDrive, lpDrv);
+
+        Button btnContractA4 = createActionBtn(
+                isEn ? "📄 Preview Word A4 Contract Draft for This Customer"
+                        : "📄 Xem trước Bản trộn Hợp đồng Word A4 cho Đơn vị này",
+                Color.parseColor("#F3F8FA"),
+                COLOR_TEAL
+        );
+        LinearLayout.LayoutParams lpA4 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(39));
+        lpA4.topMargin = dp(6);
+        btnContractA4.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent p = new Intent(CsTechLookupActivity.this, PortalWebViewActivity.class);
+                p.putExtra(PortalWebViewActivity.EXTRA_INITIAL_MODE, PortalWebViewActivity.MODE_CONTRACT_A4_PREVIEW);
+                p.putExtra(PortalWebViewActivity.EXTRA_CONTRACT_NO,
+                        item.batchCode.isEmpty() ? ("HĐ-" + item.requestId) : item.batchCode);
+                p.putExtra(PortalWebViewActivity.EXTRA_CUSTOMER_NAME, item.customerName);
+                p.putExtra(PortalWebViewActivity.EXTRA_CUSTOMER_TAX_ID, item.taxId);
+                p.putExtra(PortalWebViewActivity.EXTRA_PACKAGE_TIER, item.requestedTier);
+                p.putExtra(PortalWebViewActivity.EXTRA_DEVICE_CODE, item.deviceCode);
+                p.putExtra(PortalWebViewActivity.EXTRA_AMOUNT_VND, item.getEffectiveAmountVnd());
+                startActivity(p);
+            }
+        });
+        box.addView(btnContractA4, lpA4);
+
+        SecureSessionStore.StaffSession activeSess = SecureSessionStore.loadSession(this);
+        if (activeSess != null && StaffConfig.ROLE_MANAGER_ADMIN.equals(activeSess.role)) {
+            Button btnMgrSignNow = createActionBtn(
+                    isEn ? "✍️ Open Manager ANM4 PIN Signing Desk for This Ticket"
+                            : "✍️ Mở Bàn Ký số PIN ANM4 cho Hồ sơ này (Quản lý)",
+                    COLOR_NAVY,
+                    Color.WHITE
+            );
+            LinearLayout.LayoutParams lpMs = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(41));
+            lpMs.topMargin = dp(6);
+            btnMgrSignNow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Intent m = new Intent(CsTechLookupActivity.this, ManagerApprovalActivity.class);
+                    m.putExtra(ManagerApprovalActivity.EXTRA_INITIAL_TAB,
+                            item.isActionablePending()
+                                    ? ManagerApprovalActivity.TAB_OPEN_QUEUE
+                                    : ManagerApprovalActivity.TAB_ISSUED_ACTIVE);
+                    m.putExtra(ManagerApprovalActivity.EXTRA_FOCUS_REQUEST_ID, item.requestId);
+                    startActivity(m);
+                }
+            });
+            box.addView(btnMgrSignNow, lpMs);
+        }
 
         box.addView(createDialogFieldLabel(isEn
                 ? "Negotiated Contract Price VND (optional [GIA_HD:...]):"

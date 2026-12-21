@@ -17,7 +17,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 
 /**
- * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.1.0 - Build 2):
+ * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.3.0 Official - Build 4):
  * - Quan ly phien ban, nhom vai tro (CSKH/Ky thuat, Ke toan, Quan ly/GD), ngon ngu VI/EN.
  * - Giai ma XOR cho Endpoint Google Apps Script Relay & Secret Token.
  * - Nap khoa cong khai RSA-2048 va xac thuc chuoi ky so OTA chuan ANMAPK1.
@@ -25,9 +25,9 @@ import java.util.Locale;
 public final class StaffConfig {
 
     public static final String APP_PACKAGE_ID = "com.annguyen.staff";
-    public static final int APP_VERSION_CODE = 2;
-    public static final String APP_SEMVER = "1.1.0";
-    public static final String APP_VERSION_NAME = "1.1.0";
+    public static final int APP_VERSION_CODE = 4;
+    public static final String APP_SEMVER = "1.3.0";
+    public static final String APP_VERSION_NAME = "1.3.0";
 
     public static final String OTA_RELEASE_CHANNEL = "Staff_Apk_Releases";
     public static final String OTA_SIGNATURE_PREFIX = "ANMAPK1";

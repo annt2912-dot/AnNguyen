@@ -13,7 +13,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Mo hinh Du lieu Nghiep vu Kinh doanh - CSKH - Ky thuat (Giai doan 2.1 - v1.1.0):
+ * Mo hinh Du lieu Nghiep vu Toan He thong An Nguyen Staff Mobile (Giai doan 3.1 & 3.2 - v1.2.0):
  * - Chuan hoa Unicode NFC cho tieng Viet, ma thiet bi ANM-XXXX-XXXX-XXXX, the [GIA_HD:...].
  * - Kiem dinh cau truc & checksum Modulo-11 cho Ma so thue DN (10/13 so), MST Ca nhan CCCD (12 so)
  *   va Ma DVQHNS (7 so) cua Benh vien / Trung tam Y te cong lap.
@@ -55,6 +55,54 @@ public final class StaffModels {
     public static final String TAX_KIND_DVQHNS_7 = "MA_DVQHNS_7";
     public static final String TAX_KIND_PERSONAL_12 = "MST_CCCD_12";
     public static final String TAX_KIND_INVALID = "INVALID";
+
+    // Trang thai doi soat So Bao Co Ngan hang (Bank_Transactions: ACB 359061018 / MB 363155969 & 359061018)
+    public static final String BANK_MATCH_AUTO = "AUTO_MATCHED";
+    public static final String BANK_MATCH_WAIT_PIN = "MATCHED_WAIT_PIN";
+    public static final String BANK_MATCH_PARTIAL = "PARTIAL_AMOUNT";
+    public static final String BANK_MATCH_UNMATCHED = "UNMATCHED_SYNTAX";
+    public static final String BANK_MATCH_MANUAL = "MANUAL_MATCHED";
+    public static final String BANK_MATCH_IGNORED = "IGNORED_NON_SALES";
+
+    // Trang thai Hoa don Nhap 50 cot KCT (Einvoice_Drafts -> einvoice.com.vn Thai Son)
+    public static final String EINV_DRAFT_LOCAL = "DRAFT_LOCAL";
+    public static final String EINV_READY_EXCEL = "READY_EXCEL_IMPORT";
+    public static final String EINV_WEB_SAVED = "WEB_DRAFT_SAVED";
+    public static final String EINV_PUSHED_WS = "PUSHED_EINVOICE";
+    public static final String EINV_EXPORTED_DONE = "EXPORTED_DONE";
+    public static final String EINV_CANCELLED = "CANCELLED";
+
+    // Trang thai Cong no Hop dong (Contract_Dossiers)
+    public static final String DEBT_ON_SCHEDULE = "ON_SCHEDULE";
+    public static final String DEBT_DUE_SOON = "DUE_SOON";
+    public static final String DEBT_OVERDUE = "OVERDUE";
+    public static final String DEBT_SETTLED = "SETTLED";
+
+    // Tac vu Ky duyet Tu xa bang Ma PIN ANM4 cua Quan ly / Ban Giam doc (Giai doan 3.3)
+    public static final String MGR_ACTION_ISSUE_ANM4 = "ISSUE_ANM4";
+    public static final String MGR_ACTION_REPLACE_PC = "REPLACE_PC";
+    public static final String MGR_ACTION_REVOKE_KEY = "REVOKE_KEY";
+    public static final String MGR_ACTION_REJECT = "REJECT_TICKET";
+
+    // Muc do uu tien & Dich dieu huong cua Hop viec To-Do Inbox dau trang (Giai doan 3.1)
+    public static final String TODO_SEV_URGENT = "URGENT";
+    public static final String TODO_SEV_ACTION = "ACTION";
+    public static final String TODO_SEV_INFO = "INFO";
+
+    public static final String TODO_TARGET_CSTECH_PENDING = "CSTECH_PENDING";
+    public static final String TODO_TARGET_CSTECH_ESCALATED = "CSTECH_ESCALATED";
+    public static final String TODO_TARGET_CSTECH_REPLACE_PC = "CSTECH_REPLACE_PC";
+    public static final String TODO_TARGET_CSTECH_TRIALS = "CSTECH_TRIALS";
+    public static final String TODO_TARGET_CSTECH_WARRANTIES = "CSTECH_WARRANTIES";
+    public static final String TODO_TARGET_DRIVE_MISSING_BBNT = "DRIVE_MISSING_BBNT";
+    public static final String TODO_TARGET_ACC_UNMATCHED_BANK = "ACC_UNMATCHED_BANK";
+    public static final String TODO_TARGET_ACC_EINVOICE_PUSH = "ACC_EINVOICE_PUSH";
+    public static final String TODO_TARGET_ACC_TAX_LEDGER = "ACC_TAX_LEDGER";
+    public static final String TODO_TARGET_ACC_RECEIVABLES = "ACC_RECEIVABLES";
+    public static final String TODO_TARGET_MGR_ESCALATED_SIGN = "MGR_ESCALATED_SIGN";
+    public static final String TODO_TARGET_MGR_REPLACE_PC_SIGN = "MGR_REPLACE_PC_SIGN";
+    public static final String TODO_TARGET_MGR_OPEN_SIGN = "MGR_OPEN_SIGN";
+    public static final String TODO_TARGET_PORTAL_WORD_A4 = "PORTAL_WORD_A4";
 
     private static final int[] VN_MST_WEIGHTS = new int[]{31, 29, 23, 19, 17, 13, 7, 5, 3};
     private static final Pattern DEVICE_CODE_PATTERN =
@@ -175,6 +223,23 @@ public final class StaffModels {
         }
         String prefix = neg ? "-" : "";
         return isEn ? (prefix + sb.toString() + " VND") : (prefix + sb.toString() + " đ");
+    }
+
+    public static String formatCompactVnd(long amountVnd, boolean isEn) {
+        long abs = Math.abs(amountVnd);
+        String sign = amountVnd < 0L ? "-" : "";
+        if (abs >= 1000000000L) {
+            double billions = abs / 1000000000.0;
+            String num = String.format(isEn ? Locale.US : Locale.GERMANY, "%.2f", billions);
+            return sign + num + (isEn ? "B VND" : " tỷ");
+        }
+        if (abs >= 1000000L) {
+            double millions = abs / 1000000.0;
+            String fmt = (abs % 1000000L == 0L) ? "%.0f" : "%.1f";
+            String num = String.format(isEn ? Locale.US : Locale.GERMANY, fmt, millions);
+            return sign + num + (isEn ? "M VND" : " tr");
+        }
+        return formatVnd(amountVnd, isEn);
     }
 
     public static long extractContractPriceTag(String noteText) {
@@ -622,6 +687,30 @@ public final class StaffModels {
                     + "• Mã thiết bị: " + deviceCode + "\n"
                     + "• Gói đăng ký: " + getTierDisplayName(requestedTier, false) + " (" + expiryPolicy + ")\n"
                     + "• Trạng thái: " + getLocalizedStatusBadge(false) + "\n"
+                    + "• Hotline Kỹ thuật: " + LegalInfo.AN_HOTLINE;
+        }
+
+        public String buildZaloIssuedLicenseDeliveryText(String tokenOrPreview, boolean isEn) {
+            String corp = LegalInfo.getEntityDisplayName(entityCode);
+            String tok = (tokenOrPreview == null || tokenOrPreview.trim().isEmpty())
+                    ? issuedTokenPreview : tokenOrPreview.trim();
+            if (isEn) {
+                return "✅ AN NGUYEN DIGITAL VISUAL ACUITY LICENSE ISSUED\n"
+                        + "• Provider: " + corp + "\n"
+                        + "• Customer: " + customerName + "\n"
+                        + "• Target Device: " + deviceCode
+                        + (oldDeviceCode.isEmpty() ? "" : (" (Replaces revoked PC " + oldDeviceCode + ")")) + "\n"
+                        + "• Package & Term: " + getTierDisplayName(requestedTier, true) + " (" + expiryPolicy + ")\n"
+                        + (tok.isEmpty() ? "" : ("• ANM4 Activation Key:\n" + tok + "\n"))
+                        + "• Support Hotline: " + LegalInfo.AN_HOTLINE;
+            }
+            return "✅ THÔNG BÁO CẤP BẢN QUYỀN PHẦN MỀM BẢNG THỊ LỰC SỐ\n"
+                    + "• Đơn vị cấp phép: " + corp + "\n"
+                    + "• Quý Đơn vị: " + customerName + "\n"
+                    + "• Mã thiết bị kích hoạt: " + deviceCode
+                    + (oldDeviceCode.isEmpty() ? "" : (" (Cấp đổi thay thế máy cũ đã thu hồi " + oldDeviceCode + ")")) + "\n"
+                    + "• Gói & Thời hạn: " + getTierDisplayName(requestedTier, false) + " (" + expiryPolicy + ")\n"
+                    + (tok.isEmpty() ? "" : ("• Mã kích hoạt ANM4 (Dán vào Bước 2 trên phần mềm):\n" + tok + "\n"))
                     + "• Hotline Kỹ thuật: " + LegalInfo.AN_HOTLINE;
         }
 
@@ -1373,6 +1462,1152 @@ public final class StaffModels {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject obj = arr.optJSONObject(i);
             EquipmentWarrantyItem item = EquipmentWarrantyItem.fromJson(obj);
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
+    }
+
+    // =========================================================================
+    // Stage 3.1 & 3.2 Models: Accounting, Bank_Transactions, Tax_Ledger_KCT,
+    // Einvoice_Drafts (50-col KCT), Receivables, Dual-Entity & To-Do Inbox
+    // =========================================================================
+
+    public static final class BankTransactionItem {
+        public final String txId;
+        public final String entityCode;
+        public final String bankName;
+        public final String accountNumber;
+        public final long amountVnd;
+        public final String transferContent;
+        public final String senderName;
+        public final String txTimestamp;
+        public final String matchStatus;
+        public final String matchedRequestId;
+        public final String matchedDeviceCode;
+        public final String sourceChannel;
+        public final String note;
+
+        public BankTransactionItem(
+                String txId,
+                String entityCode,
+                String bankName,
+                String accountNumber,
+                long amountVnd,
+                String transferContent,
+                String senderName,
+                String txTimestamp,
+                String matchStatus,
+                String matchedRequestId,
+                String matchedDeviceCode,
+                String sourceChannel,
+                String note) {
+            this.txId = normalizeNfc(txId);
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.bankName = normalizeNfc(bankName);
+            this.accountNumber = normalizeNfc(accountNumber);
+            this.amountVnd = Math.max(0L, amountVnd);
+            this.transferContent = normalizeNfc(transferContent);
+            this.senderName = normalizeNfc(senderName);
+            this.txTimestamp = normalizeNfc(txTimestamp);
+            String st = normalizeNfc(matchStatus).toUpperCase(Locale.US);
+            this.matchStatus = st.isEmpty() ? BANK_MATCH_UNMATCHED : st;
+            this.matchedRequestId = normalizeNfc(matchedRequestId);
+            this.matchedDeviceCode = matchedDeviceCode == null || matchedDeviceCode.trim().isEmpty()
+                    ? "" : normalizeDeviceCode(matchedDeviceCode);
+            this.sourceChannel = normalizeNfc(sourceChannel);
+            this.note = normalizeMultilineNfc(note);
+        }
+
+        public boolean isActionRequired() {
+            return BANK_MATCH_UNMATCHED.equals(matchStatus) || BANK_MATCH_PARTIAL.equals(matchStatus);
+        }
+
+        public String getStatusBadge(boolean isEn) {
+            if (BANK_MATCH_AUTO.equals(matchStatus)) {
+                return isEn ? "AUTO ACTIVATED" : "TỰ KHỚP VIETQR";
+            }
+            if (BANK_MATCH_WAIT_PIN.equals(matchStatus)) {
+                return isEn ? "MATCHED · WAIT PIN" : "ĐỦ TIỀN · CHỜ PIN";
+            }
+            if (BANK_MATCH_MANUAL.equals(matchStatus)) {
+                return isEn ? "MANUAL MATCHED" : "ĐÃ KHỚP THỦ CÔNG";
+            }
+            if (BANK_MATCH_PARTIAL.equals(matchStatus)) {
+                return isEn ? "PARTIAL / CHECK PRICE" : "LỆCH TIỀN / CỌC";
+            }
+            if (BANK_MATCH_IGNORED.equals(matchStatus)) {
+                return isEn ? "HARDWARE / INTERNAL" : "THU TBYT / NỘI BỘ";
+            }
+            return isEn ? "UNMATCHED SYNTAX" : "CHƯA RÕ MÃ MÁY";
+        }
+
+        public boolean matchesQuery(String lowerQuery) {
+            if (lowerQuery == null || lowerQuery.isEmpty()) {
+                return true;
+            }
+            return txId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || bankName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || accountNumber.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || transferContent.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || senderName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || matchedRequestId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || matchedDeviceCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || note.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || Long.toString(amountVnd).contains(lowerQuery);
+        }
+
+        public String buildZaloVerifyMessage(boolean isEn) {
+            if (isEn) {
+                return "BANK TRANSFER VERIFICATION (" + LegalInfo.getEntityShortName(entityCode) + ")\n"
+                        + "• Bank Account: " + bankName + " " + accountNumber + "\n"
+                        + "• Amount Received: +" + formatVnd(amountVnd, true) + " (" + txTimestamp + ")\n"
+                        + "• Content: " + transferContent + "\n"
+                        + "Please confirm the Device Code (ANM-XXXX-XXXX-XXXX) and Tax ID for instant license activation & KCT E-Invoice.";
+            }
+            return "XÁC NHẬN KHOẢN CHUYỂN KHOẢN (" + LegalInfo.getEntityDisplayName(entityCode) + ")\n"
+                    + "• Tài khoản nhận: " + bankName + " — STK " + accountNumber + "\n"
+                    + "• Số tiền báo Có: +" + formatVnd(amountVnd, false) + " (" + txTimestamp + ")\n"
+                    + "• Nội dung CK: " + transferContent + "\n"
+                    + "Nhờ Quý Bác sĩ / Đơn vị phản hồi xác nhận Mã thiết bị (ANM-XXXX-XXXX-XXXX) và MST xuất hóa đơn KCT để Kế toán khớp lệnh kích hoạt ngay ạ.";
+        }
+
+        public BankTransactionItem withReconciledState(
+                String newMatchStatus,
+                String reqId,
+                String devCode,
+                String auditNote) {
+            return new BankTransactionItem(
+                    txId,
+                    entityCode,
+                    bankName,
+                    accountNumber,
+                    amountVnd,
+                    transferContent,
+                    senderName,
+                    txTimestamp,
+                    newMatchStatus,
+                    reqId,
+                    devCode,
+                    sourceChannel,
+                    auditNote
+            );
+        }
+
+        public static BankTransactionItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            return new BankTransactionItem(
+                    obj.optString("txId", ""),
+                    obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
+                    obj.optString("bankName", "ACB"),
+                    obj.optString("accountNumber", "359061018"),
+                    obj.optLong("amountVnd", 0L),
+                    obj.optString("transferContent", ""),
+                    obj.optString("senderName", ""),
+                    obj.optString("txTimestamp", ""),
+                    obj.optString("matchStatus", BANK_MATCH_UNMATCHED),
+                    obj.optString("matchedRequestId", ""),
+                    obj.optString("matchedDeviceCode", ""),
+                    obj.optString("sourceChannel", "GMAIL_ACB_BRIDGE"),
+                    obj.optString("note", "")
+            );
+        }
+    }
+
+    public static final class TaxLedgerKctItem {
+        public final String ledgerId;
+        public final String entityCode;
+        public final String recordedAt;
+        public final String txCategoryCode;
+        public final String requestId;
+        public final String deviceCode;
+        public final String customerName;
+        public final String buyerTaxId;
+        public final String tier;
+        public final long amountVnd;
+        public final boolean zeroRevenuePcSwap;
+        public final String einvoiceDraftId;
+        public final String einvoiceStatus;
+        public final String taxAuditNote;
+
+        public TaxLedgerKctItem(
+                String ledgerId,
+                String entityCode,
+                String recordedAt,
+                String txCategoryCode,
+                String requestId,
+                String deviceCode,
+                String customerName,
+                String buyerTaxId,
+                String tier,
+                long amountVnd,
+                boolean zeroRevenuePcSwap,
+                String einvoiceDraftId,
+                String einvoiceStatus,
+                String taxAuditNote) {
+            this.ledgerId = normalizeNfc(ledgerId);
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.recordedAt = normalizeNfc(recordedAt);
+            String cat = normalizeNfc(txCategoryCode).toUpperCase(Locale.US);
+            this.txCategoryCode = cat.isEmpty()
+                    ? (zeroRevenuePcSwap ? "CAP_DOI_PC_BAO_HANH_0D" : "CAP_MOI_KCT")
+                    : cat;
+            this.requestId = normalizeNfc(requestId);
+            this.deviceCode = normalizeDeviceCode(deviceCode);
+            this.customerName = normalizeNfc(customerName);
+            this.buyerTaxId = normalizeTaxOrDvqhns(buyerTaxId);
+            this.tier = normalizeTier(tier);
+            this.amountVnd = Math.max(0L, amountVnd);
+            this.zeroRevenuePcSwap = zeroRevenuePcSwap;
+            this.einvoiceDraftId = normalizeNfc(einvoiceDraftId);
+            this.einvoiceStatus = normalizeNfc(einvoiceStatus).toUpperCase(Locale.US);
+            this.taxAuditNote = normalizeMultilineNfc(taxAuditNote);
+        }
+
+        public boolean matchesQuery(String lowerQuery) {
+            if (lowerQuery == null || lowerQuery.isEmpty()) {
+                return true;
+            }
+            return ledgerId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || txCategoryCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || requestId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || deviceCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || customerName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || buyerTaxId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || einvoiceDraftId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || taxAuditNote.toLowerCase(Locale.getDefault()).contains(lowerQuery);
+        }
+
+        public String getCategoryBadge(boolean isEn) {
+            if (zeroRevenuePcSwap || "CAP_DOI_PC_BAO_HANH_0D".equals(txCategoryCode)) {
+                return isEn ? "0 VND WARRANTY SWAP" : "ĐỔI PC BẢO HÀNH 0 Đ";
+            }
+            if (txCategoryCode.contains("NANG_CAP")) {
+                return isEn ? "UPGRADE (KCT)" : "NÂNG CẤP GÓI (KCT)";
+            }
+            if (txCategoryCode.contains("GIA_HAN")) {
+                return isEn ? "RENEWAL (KCT)" : "GIA HẠN (KCT)";
+            }
+            return isEn ? "NEW LICENSE (KCT)" : "CẤP MỚI (KCT)";
+        }
+
+        public static TaxLedgerKctItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            boolean isZeroSwap = obj.optBoolean("zeroRevenuePcSwap", false);
+            return new TaxLedgerKctItem(
+                    obj.optString("ledgerId", ""),
+                    obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
+                    obj.optString("recordedAt", ""),
+                    obj.optString("txCategoryCode", isZeroSwap ? "CAP_DOI_PC_BAO_HANH_0D" : "CAP_MOI_KCT"),
+                    obj.optString("requestId", ""),
+                    obj.optString("deviceCode", ""),
+                    obj.optString("customerName", ""),
+                    obj.optString("buyerTaxId", ""),
+                    obj.optString("tier", TIER_PRO1),
+                    obj.optLong("amountVnd", 0L),
+                    isZeroSwap,
+                    obj.optString("einvoiceDraftId", ""),
+                    obj.optString("einvoiceStatus", ""),
+                    obj.optString("taxAuditNote", "")
+            );
+        }
+    }
+
+    public static final class EinvoiceDraftItem {
+        public final String draftId;
+        public final String entityCode;
+        public final String createdAt;
+        public final String status;
+        public final String refCode;
+        public final String templateNo;
+        public final String series;
+        public final String receiptNo;
+        public final String buyerUnitName;
+        public final String buyerTaxId;
+        public final String buyerAddress;
+        public final String buyerEmail;
+        public final String itemName;
+        public final int qty;
+        public final long unitPriceVnd;
+        public final long amountVnd;
+        public final String syncNote;
+
+        public EinvoiceDraftItem(
+                String draftId,
+                String entityCode,
+                String createdAt,
+                String status,
+                String refCode,
+                String templateNo,
+                String series,
+                String receiptNo,
+                String buyerUnitName,
+                String buyerTaxId,
+                String buyerAddress,
+                String buyerEmail,
+                String itemName,
+                int qty,
+                long unitPriceVnd,
+                long amountVnd,
+                String syncNote) {
+            this.draftId = normalizeNfc(draftId);
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.createdAt = normalizeNfc(createdAt);
+            String st = normalizeNfc(status).toUpperCase(Locale.US);
+            this.status = st.isEmpty() ? EINV_READY_EXCEL : st;
+            this.refCode = normalizeNfc(refCode);
+            this.templateNo = normalizeNfc(templateNo).isEmpty() ? "1" : normalizeNfc(templateNo);
+            String defSeries = LegalInfo.ENTITY_CODE_NAM_THANH.equals(this.entityCode) ? "C26TNT" : "C26TAN";
+            this.series = normalizeNfc(series).isEmpty() ? defSeries : normalizeNfc(series);
+            this.receiptNo = normalizeNfc(receiptNo);
+            this.buyerUnitName = normalizeNfc(buyerUnitName);
+            this.buyerTaxId = normalizeTaxOrDvqhns(buyerTaxId);
+            this.buyerAddress = normalizeNfc(buyerAddress);
+            this.buyerEmail = normalizeNfc(buyerEmail);
+            this.itemName = normalizeNfc(itemName);
+            this.qty = Math.max(1, qty);
+            this.unitPriceVnd = Math.max(0L, unitPriceVnd);
+            this.amountVnd = Math.max(0L, amountVnd);
+            this.syncNote = normalizeMultilineNfc(syncNote);
+        }
+
+        public boolean isPendingCloudPush() {
+            return EINV_DRAFT_LOCAL.equals(status) || EINV_READY_EXCEL.equals(status);
+        }
+
+        public boolean isSavedOnEinvoiceWeb() {
+            return EINV_WEB_SAVED.equals(status) || EINV_PUSHED_WS.equals(status) || EINV_EXPORTED_DONE.equals(status);
+        }
+
+        public boolean matchesQuery(String lowerQuery) {
+            if (lowerQuery == null || lowerQuery.isEmpty()) {
+                return true;
+            }
+            return draftId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || refCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || series.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || receiptNo.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || buyerUnitName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || buyerTaxId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || itemName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || syncNote.toLowerCase(Locale.getDefault()).contains(lowerQuery);
+        }
+
+        public String getStatusBadge(boolean isEn) {
+            if (EINV_WEB_SAVED.equals(status) || EINV_PUSHED_WS.equals(status)) {
+                return isEn ? "CLOUD DRAFT SAVED" : "☁️ ĐÃ GHI NHÁP WEB";
+            }
+            if (EINV_EXPORTED_DONE.equals(status)) {
+                return isEn ? "EXPORTED XLSX" : "ĐÃ XUẤT XLSX";
+            }
+            if (EINV_CANCELLED.equals(status)) {
+                return isEn ? "CANCELLED" : "ĐÃ HỦY";
+            }
+            return isEn ? "WAITING PUSH (KCT)" : "CHỜ ĐẨY EINVOICE";
+        }
+
+        public EinvoiceDraftItem withUpdatedBuyerAndCloudPushed(
+                String newBuyerUpper,
+                String newBuyerTax,
+                String newBuyerAddr,
+                String newBuyerMail,
+                String allocatedReceiptNo,
+                String note) {
+            return new EinvoiceDraftItem(
+                    draftId,
+                    entityCode,
+                    createdAt,
+                    EINV_WEB_SAVED,
+                    refCode,
+                    templateNo,
+                    series,
+                    allocatedReceiptNo == null || allocatedReceiptNo.isEmpty() ? receiptNo : allocatedReceiptNo,
+                    newBuyerUpper == null || newBuyerUpper.isEmpty() ? buyerUnitName : newBuyerUpper,
+                    newBuyerTax == null || newBuyerTax.isEmpty() ? buyerTaxId : newBuyerTax,
+                    newBuyerAddr == null || newBuyerAddr.isEmpty() ? buyerAddress : newBuyerAddr,
+                    newBuyerMail == null || newBuyerMail.isEmpty() ? buyerEmail : newBuyerMail,
+                    itemName,
+                    qty,
+                    unitPriceVnd,
+                    amountVnd,
+                    note
+            );
+        }
+
+        public static EinvoiceDraftItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            return new EinvoiceDraftItem(
+                    obj.optString("draftId", ""),
+                    obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
+                    obj.optString("createdAt", ""),
+                    obj.optString("status", EINV_READY_EXCEL),
+                    obj.optString("refCode", ""),
+                    obj.optString("templateNo", "1"),
+                    obj.optString("series", ""),
+                    obj.optString("receiptNo", ""),
+                    obj.optString("buyerUnitName", ""),
+                    obj.optString("buyerTaxId", ""),
+                    obj.optString("buyerAddress", ""),
+                    obj.optString("buyerEmail", ""),
+                    obj.optString("itemName", ""),
+                    obj.optInt("qty", 1),
+                    obj.optLong("unitPriceVnd", 0L),
+                    obj.optLong("amountVnd", 0L),
+                    obj.optString("syncNote", "")
+            );
+        }
+    }
+
+    public static final class ContractReceivableItem {
+        public final String contractNo;
+        public final String entityCode;
+        public final String customerName;
+        public final String customerTaxId;
+        public final String projectTitle;
+        public final long totalContractVnd;
+        public final long collectedVnd;
+        public final long outstandingVnd;
+        public final String dueDateIso;
+        public final int daysUntilDue;
+        public final boolean handoverDelivered;
+        public final boolean bbntUploaded;
+        public final String status;
+        public final String note;
+
+        public ContractReceivableItem(
+                String contractNo,
+                String entityCode,
+                String customerName,
+                String customerTaxId,
+                String projectTitle,
+                long totalContractVnd,
+                long collectedVnd,
+                long outstandingVnd,
+                String dueDateIso,
+                int daysUntilDue,
+                boolean handoverDelivered,
+                boolean bbntUploaded,
+                String status,
+                String note) {
+            this.contractNo = normalizeNfc(contractNo);
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.customerName = normalizeNfc(customerName);
+            this.customerTaxId = normalizeTaxOrDvqhns(customerTaxId);
+            this.projectTitle = normalizeNfc(projectTitle);
+            this.totalContractVnd = Math.max(0L, totalContractVnd);
+            this.collectedVnd = Math.max(0L, collectedVnd);
+            this.outstandingVnd = Math.max(0L, outstandingVnd);
+            this.dueDateIso = normalizeNfc(dueDateIso);
+            this.daysUntilDue = daysUntilDue;
+            this.handoverDelivered = handoverDelivered;
+            this.bbntUploaded = bbntUploaded;
+            String st = normalizeNfc(status).toUpperCase(Locale.US);
+            if (st.isEmpty()) {
+                if (this.outstandingVnd <= 0L) {
+                    st = DEBT_SETTLED;
+                } else if (daysUntilDue < 0) {
+                    st = DEBT_OVERDUE;
+                } else if (daysUntilDue <= 7) {
+                    st = DEBT_DUE_SOON;
+                } else {
+                    st = DEBT_ON_SCHEDULE;
+                }
+            }
+            this.status = st;
+            this.note = normalizeMultilineNfc(note);
+        }
+
+        public boolean isOverdue() {
+            return outstandingVnd > 0L && (DEBT_OVERDUE.equals(status) || daysUntilDue < 0);
+        }
+
+        public boolean isDueSoon() {
+            return outstandingVnd > 0L && !isOverdue() && (DEBT_DUE_SOON.equals(status) || daysUntilDue <= 7);
+        }
+
+        public boolean isMissingBbntAfterHandover() {
+            return handoverDelivered && !bbntUploaded;
+        }
+
+        public boolean matchesQuery(String lowerQuery) {
+            if (lowerQuery == null || lowerQuery.isEmpty()) {
+                return true;
+            }
+            return contractNo.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || customerName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || customerTaxId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || projectTitle.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || note.toLowerCase(Locale.getDefault()).contains(lowerQuery);
+        }
+
+        public String getStatusBadge(boolean isEn) {
+            if (outstandingVnd <= 0L || DEBT_SETTLED.equals(status)) {
+                return isEn ? "SETTLED" : "ĐÃ TẤT TOÁN";
+            }
+            if (isOverdue()) {
+                return isEn ? ("OVERDUE " + Math.abs(daysUntilDue) + "D")
+                        : ("QUÁ HẠN " + Math.abs(daysUntilDue) + " NGÀY");
+            }
+            if (isDueSoon()) {
+                return isEn ? ("DUE IN " + daysUntilDue + "D")
+                        : ("ĐẾN HẠN SAU " + daysUntilDue + "N");
+            }
+            return isEn ? "ON SCHEDULE" : "TRONG HẠN";
+        }
+
+        public String buildZaloPaymentReminder(boolean isEn) {
+            String corp = LegalInfo.getEntityDisplayName(entityCode);
+            String bank = LegalInfo.getEntityBankSummary(entityCode);
+            if (isEn) {
+                return "PAYMENT SCHEDULE REMINDER — " + corp + "\n"
+                        + "• Contract No: " + contractNo + " (" + projectTitle + ")\n"
+                        + "• Customer: " + customerName + "\n"
+                        + "• Total Value: " + formatVnd(totalContractVnd, true)
+                        + " | Paid: " + formatVnd(collectedVnd, true) + "\n"
+                        + "• Balance Due: " + formatVnd(outstandingVnd, true) + " (Due date: " + dueDateIso + ")\n"
+                        + "• Beneficiary Account: " + bank;
+            }
+            return "THÔNG BÁO ĐỐI CHIẾU ĐỢT THANH TOÁN HỢP ĐỒNG\n"
+                    + "• Đơn vị cung cấp: " + corp + "\n"
+                    + "• Số Hợp đồng: " + contractNo + " (" + projectTitle + ")\n"
+                    + "• Quý Đơn vị: " + customerName + "\n"
+                    + "• Tổng giá trị HĐ: " + formatVnd(totalContractVnd, false)
+                    + " | Đã thanh toán: " + formatVnd(collectedVnd, false) + "\n"
+                    + "• Số tiền đến kỳ thanh toán: " + formatVnd(outstandingVnd, false)
+                    + " (Hạn thanh toán: " + dueDateIso + ")\n"
+                    + "• Tài khoản thụ hưởng: " + bank;
+        }
+
+        public static ContractReceivableItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            long total = obj.optLong("totalContractVnd", 0L);
+            long coll = obj.optLong("collectedVnd", 0L);
+            long out = obj.has("outstandingVnd") ? obj.optLong("outstandingVnd", 0L) : Math.max(0L, total - coll);
+            return new ContractReceivableItem(
+                    obj.optString("contractNo", ""),
+                    obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
+                    obj.optString("customerName", ""),
+                    obj.optString("customerTaxId", ""),
+                    obj.optString("projectTitle", ""),
+                    total,
+                    coll,
+                    out,
+                    obj.optString("dueDateIso", ""),
+                    obj.optInt("daysUntilDue", 15),
+                    obj.optBoolean("handoverDelivered", false),
+                    obj.optBoolean("bbntUploaded", true),
+                    obj.optString("status", ""),
+                    obj.optString("note", "")
+            );
+        }
+    }
+
+    public static final class RevokedKeyItem {
+        public final String revokeId;
+        public final String entityCode;
+        public final String deviceCode;
+        public final String customerName;
+        public final String tier;
+        public final String revokedAt;
+        public final String revokedBy;
+        public final String reason;
+        public final String replacedByDeviceCode;
+
+        public RevokedKeyItem(
+                String revokeId,
+                String entityCode,
+                String deviceCode,
+                String customerName,
+                String tier,
+                String revokedAt,
+                String revokedBy,
+                String reason,
+                String replacedByDeviceCode) {
+            this.revokeId = normalizeNfc(revokeId);
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.deviceCode = normalizeDeviceCode(deviceCode);
+            this.customerName = normalizeNfc(customerName);
+            this.tier = normalizeTier(tier);
+            this.revokedAt = normalizeNfc(revokedAt);
+            this.revokedBy = normalizeNfc(revokedBy);
+            this.reason = normalizeMultilineNfc(reason);
+            this.replacedByDeviceCode = replacedByDeviceCode == null || replacedByDeviceCode.trim().isEmpty()
+                    ? "" : normalizeDeviceCode(replacedByDeviceCode);
+        }
+
+        public boolean matchesQuery(String lowerQuery) {
+            if (lowerQuery == null || lowerQuery.isEmpty()) {
+                return true;
+            }
+            return revokeId.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || deviceCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || customerName.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || reason.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || replacedByDeviceCode.toLowerCase(Locale.getDefault()).contains(lowerQuery)
+                    || revokedBy.toLowerCase(Locale.getDefault()).contains(lowerQuery);
+        }
+
+        public static RevokedKeyItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            return new RevokedKeyItem(
+                    obj.optString("revokeId", ""),
+                    obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
+                    obj.optString("deviceCode", ""),
+                    obj.optString("customerName", ""),
+                    obj.optString("tier", TIER_PRO1),
+                    obj.optString("revokedAt", ""),
+                    obj.optString("revokedBy", ""),
+                    obj.optString("reason", ""),
+                    obj.optString("replacedByDeviceCode", "")
+            );
+        }
+    }
+
+    public static final class EntityFinancialSummary {
+        public final String entityCode;
+        public final String bankAccountShort;
+        public final long inflowTodayVnd;
+        public final long inflowWeekVnd;
+        public final long inflowMonthVnd;
+        public final int unmatchedBankTxCount;
+        public final long unmatchedBankAmountVnd;
+        public final int pendingEinvoiceDraftCount;
+        public final int webSavedEinvoiceCount;
+        public final long receivableDueSoonVnd;
+        public final long receivableOverdueVnd;
+        public final int overdueContractCount;
+        public final int missingBbntContractCount;
+        public final int openLicenseQueueCount;
+        public final int escalatedApprovalCount;
+        public final int replacePcPendingCount;
+        public final int remainingBatchSeatsCount;
+
+        public EntityFinancialSummary(
+                String entityCode,
+                String bankAccountShort,
+                long inflowTodayVnd,
+                long inflowWeekVnd,
+                long inflowMonthVnd,
+                int unmatchedBankTxCount,
+                long unmatchedBankAmountVnd,
+                int pendingEinvoiceDraftCount,
+                int webSavedEinvoiceCount,
+                long receivableDueSoonVnd,
+                long receivableOverdueVnd,
+                int overdueContractCount,
+                int missingBbntContractCount,
+                int openLicenseQueueCount,
+                int escalatedApprovalCount,
+                int replacePcPendingCount,
+                int remainingBatchSeatsCount) {
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.bankAccountShort = normalizeNfc(bankAccountShort);
+            this.inflowTodayVnd = Math.max(0L, inflowTodayVnd);
+            this.inflowWeekVnd = Math.max(0L, inflowWeekVnd);
+            this.inflowMonthVnd = Math.max(0L, inflowMonthVnd);
+            this.unmatchedBankTxCount = Math.max(0, unmatchedBankTxCount);
+            this.unmatchedBankAmountVnd = Math.max(0L, unmatchedBankAmountVnd);
+            this.pendingEinvoiceDraftCount = Math.max(0, pendingEinvoiceDraftCount);
+            this.webSavedEinvoiceCount = Math.max(0, webSavedEinvoiceCount);
+            this.receivableDueSoonVnd = Math.max(0L, receivableDueSoonVnd);
+            this.receivableOverdueVnd = Math.max(0L, receivableOverdueVnd);
+            this.overdueContractCount = Math.max(0, overdueContractCount);
+            this.missingBbntContractCount = Math.max(0, missingBbntContractCount);
+            this.openLicenseQueueCount = Math.max(0, openLicenseQueueCount);
+            this.escalatedApprovalCount = Math.max(0, escalatedApprovalCount);
+            this.replacePcPendingCount = Math.max(0, replacePcPendingCount);
+            this.remainingBatchSeatsCount = Math.max(0, remainingBatchSeatsCount);
+        }
+
+        public long getTotalOutstandingReceivablesVnd() {
+            return receivableDueSoonVnd + receivableOverdueVnd;
+        }
+
+        public static EntityFinancialSummary emptyFor(String entityCode) {
+            String norm = LegalInfo.normalizeEntityCode(entityCode);
+            String bk = LegalInfo.ENTITY_CODE_NAM_THANH.equals(norm)
+                    ? "MB 363155969"
+                    : "ACB / MB 359061018";
+            return new EntityFinancialSummary(
+                    norm, bk, 0L, 0L, 0L, 0, 0L, 0, 0, 0L, 0L, 0, 0, 0, 0, 0, 0
+            );
+        }
+
+        public static EntityFinancialSummary fromJson(JSONObject obj, String fallbackEntity) {
+            if (obj == null) {
+                return emptyFor(fallbackEntity);
+            }
+            String norm = LegalInfo.normalizeEntityCode(obj.optString("entityCode", fallbackEntity));
+            String defaultBank = LegalInfo.ENTITY_CODE_NAM_THANH.equals(norm)
+                    ? "MB 363155969"
+                    : "ACB / MB 359061018";
+            return new EntityFinancialSummary(
+                    norm,
+                    obj.optString("bankAccountShort", defaultBank),
+                    obj.optLong("inflowTodayVnd", 0L),
+                    obj.optLong("inflowWeekVnd", 0L),
+                    obj.optLong("inflowMonthVnd", 0L),
+                    obj.optInt("unmatchedBankTxCount", 0),
+                    obj.optLong("unmatchedBankAmountVnd", 0L),
+                    obj.optInt("pendingEinvoiceDraftCount", 0),
+                    obj.optInt("webSavedEinvoiceCount", 0),
+                    obj.optLong("receivableDueSoonVnd", 0L),
+                    obj.optLong("receivableOverdueVnd", 0L),
+                    obj.optInt("overdueContractCount", 0),
+                    obj.optInt("missingBbntContractCount", 0),
+                    obj.optInt("openLicenseQueueCount", 0),
+                    obj.optInt("escalatedApprovalCount", 0),
+                    obj.optInt("replacePcPendingCount", 0),
+                    obj.optInt("remainingBatchSeatsCount", 0)
+            );
+        }
+    }
+
+    public static final class DualEntityExecutiveSnapshot {
+        public final boolean ok;
+        public final boolean sessionRevoked;
+        public final boolean offlineDemoData;
+        public final String fetchedAtHm;
+        public final long fetchedAtEpochMs;
+        public final String message;
+        public final EntityFinancialSummary anNguyen;
+        public final EntityFinancialSummary namThanh;
+
+        public DualEntityExecutiveSnapshot(
+                boolean ok,
+                boolean sessionRevoked,
+                boolean offlineDemoData,
+                String fetchedAtHm,
+                long fetchedAtEpochMs,
+                String message,
+                EntityFinancialSummary anNguyen,
+                EntityFinancialSummary namThanh) {
+            this.ok = ok;
+            this.sessionRevoked = sessionRevoked;
+            this.offlineDemoData = offlineDemoData;
+            this.fetchedAtHm = normalizeNfc(fetchedAtHm);
+            this.fetchedAtEpochMs = fetchedAtEpochMs;
+            this.message = normalizeMultilineNfc(message);
+            this.anNguyen = anNguyen != null ? anNguyen : EntityFinancialSummary.emptyFor(LegalInfo.ENTITY_CODE_AN_NGUYEN);
+            this.namThanh = namThanh != null ? namThanh : EntityFinancialSummary.emptyFor(LegalInfo.ENTITY_CODE_NAM_THANH);
+        }
+
+        public EntityFinancialSummary getForEntity(String entityCode) {
+            if (LegalInfo.ENTITY_CODE_NAM_THANH.equalsIgnoreCase(entityCode)) {
+                return namThanh;
+            }
+            return anNguyen;
+        }
+
+        public long getConsolidatedInflowTodayVnd(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.inflowTodayVnd : 0L)
+                    + (includeNt ? namThanh.inflowTodayVnd : 0L);
+        }
+
+        public long getConsolidatedInflowWeekVnd(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.inflowWeekVnd : 0L)
+                    + (includeNt ? namThanh.inflowWeekVnd : 0L);
+        }
+
+        public long getConsolidatedInflowMonthVnd(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.inflowMonthVnd : 0L)
+                    + (includeNt ? namThanh.inflowMonthVnd : 0L);
+        }
+
+        public long getConsolidatedOverdueVnd(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.receivableOverdueVnd : 0L)
+                    + (includeNt ? namThanh.receivableOverdueVnd : 0L);
+        }
+
+        public long getConsolidatedDueSoonVnd(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.receivableDueSoonVnd : 0L)
+                    + (includeNt ? namThanh.receivableDueSoonVnd : 0L);
+        }
+
+        public int getConsolidatedUnmatchedBankCount(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.unmatchedBankTxCount : 0)
+                    + (includeNt ? namThanh.unmatchedBankTxCount : 0);
+        }
+
+        public int getConsolidatedPendingEinvoiceCount(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.pendingEinvoiceDraftCount : 0)
+                    + (includeNt ? namThanh.pendingEinvoiceDraftCount : 0);
+        }
+
+        public int getConsolidatedEscalatedCount(boolean includeAn, boolean includeNt) {
+            return (includeAn ? anNguyen.escalatedApprovalCount : 0)
+                    + (includeNt ? namThanh.escalatedApprovalCount : 0);
+        }
+
+        public String buildZaloExecutiveReport(boolean includeAn, boolean includeNt, boolean isEn) {
+            StringBuilder sb = new StringBuilder();
+            if (isEn) {
+                sb.append("📊 EXECUTIVE CASHFLOW & RECEIVABLES SNAPSHOT (").append(fetchedAtHm).append(")\n");
+                if (includeAn && includeNt) {
+                    sb.append("• Consolidated Today Inflow: ")
+                            .append(formatVnd(getConsolidatedInflowTodayVnd(true, true), true)).append("\n");
+                    sb.append("• Consolidated Month Inflow: ")
+                            .append(formatVnd(getConsolidatedInflowMonthVnd(true, true), true)).append("\n");
+                }
+                if (includeAn) {
+                    sb.append("\n[1] ").append(LegalInfo.AN_COMPANY_NAME_VI).append(" (").append(LegalInfo.AN_TAX_ID).append(")\n")
+                            .append("  - Bank (").append(anNguyen.bankAccountShort).append("): Today ")
+                            .append(formatVnd(anNguyen.inflowTodayVnd, true))
+                            .append(" | Month ").append(formatVnd(anNguyen.inflowMonthVnd, true)).append("\n")
+                            .append("  - Unmatched Credits: ").append(anNguyen.unmatchedBankTxCount)
+                            .append(" | Pending KCT Drafts: ").append(anNguyen.pendingEinvoiceDraftCount).append("\n")
+                            .append("  - Receivables: Overdue ").append(formatVnd(anNguyen.receivableOverdueVnd, true))
+                            .append(" | Due Soon ").append(formatVnd(anNguyen.receivableDueSoonVnd, true)).append("\n");
+                }
+                if (includeNt) {
+                    sb.append("\n[2] ").append(LegalInfo.NT_COMPANY_NAME_VI).append(" (").append(LegalInfo.NT_TAX_ID).append(")\n")
+                            .append("  - Bank (").append(namThanh.bankAccountShort).append("): Today ")
+                            .append(formatVnd(namThanh.inflowTodayVnd, true))
+                            .append(" | Month ").append(formatVnd(namThanh.inflowMonthVnd, true)).append("\n")
+                            .append("  - Unmatched Credits: ").append(namThanh.unmatchedBankTxCount)
+                            .append(" | Pending KCT Drafts: ").append(namThanh.pendingEinvoiceDraftCount).append("\n")
+                            .append("  - Receivables: Overdue ").append(formatVnd(namThanh.receivableOverdueVnd, true))
+                            .append(" | Due Soon ").append(formatVnd(namThanh.receivableDueSoonVnd, true));
+                }
+                return sb.toString().trim();
+            }
+
+            sb.append("📊 TỔNG QUAN DÒNG TIỀN & CÔNG NỢ (").append(fetchedAtHm).append(")\n");
+            if (includeAn && includeNt) {
+                sb.append("• Tổng thu báo Có hôm nay (2 công ty): ")
+                        .append(formatVnd(getConsolidatedInflowTodayVnd(true, true), false)).append("\n");
+                sb.append("• Tổng thu lũy kế tháng (2 công ty): ")
+                        .append(formatVnd(getConsolidatedInflowMonthVnd(true, true), false)).append("\n");
+            }
+            if (includeAn) {
+                sb.append("\n[1] ").append(LegalInfo.AN_COMPANY_NAME_VI).append(" (MST: ").append(LegalInfo.AN_TAX_ID).append(")\n")
+                        .append("  - Ngân hàng (").append(anNguyen.bankAccountShort).append("): Hôm nay ")
+                        .append(formatVnd(anNguyen.inflowTodayVnd, false))
+                        .append(" | Tháng ").append(formatVnd(anNguyen.inflowMonthVnd, false)).append("\n")
+                        .append("  - Báo Có chưa khớp: ").append(anNguyen.unmatchedBankTxCount)
+                        .append(" | HĐ nháp KCT chờ đẩy: ").append(anNguyen.pendingEinvoiceDraftCount).append("\n")
+                        .append("  - Công nợ phải thu: Quá hạn ").append(formatVnd(anNguyen.receivableOverdueVnd, false))
+                        .append(" | Sắp đến hạn ").append(formatVnd(anNguyen.receivableDueSoonVnd, false)).append("\n");
+            }
+            if (includeNt) {
+                sb.append("\n[2] ").append(LegalInfo.NT_COMPANY_NAME_VI).append(" (MST: ").append(LegalInfo.NT_TAX_ID).append(")\n")
+                        .append("  - Ngân hàng (").append(namThanh.bankAccountShort).append("): Hôm nay ")
+                        .append(formatVnd(namThanh.inflowTodayVnd, false))
+                        .append(" | Tháng ").append(formatVnd(namThanh.inflowMonthVnd, false)).append("\n")
+                        .append("  - Báo Có chưa khớp: ").append(namThanh.unmatchedBankTxCount)
+                        .append(" | HĐ nháp KCT chờ đẩy: ").append(namThanh.pendingEinvoiceDraftCount).append("\n")
+                        .append("  - Công nợ phải thu: Quá hạn ").append(formatVnd(namThanh.receivableOverdueVnd, false))
+                        .append(" | Sắp đến hạn ").append(formatVnd(namThanh.receivableDueSoonVnd, false));
+            }
+            return sb.toString().trim();
+        }
+    }
+
+    public static final class AccountingWorkspaceSnapshot {
+        public final boolean ok;
+        public final boolean sessionRevoked;
+        public final boolean offlineDemoData;
+        public final String entityCode;
+        public final String fetchedAtHm;
+        public final long fetchedAtEpochMs;
+        public final String message;
+
+        public final List<BankTransactionItem> bankTransactions;
+        public final List<TaxLedgerKctItem> taxLedgerEntries;
+        public final List<EinvoiceDraftItem> einvoiceDrafts;
+        public final List<ContractReceivableItem> receivables;
+        public final List<RevokedKeyItem> revokedKeys;
+
+        public final int unmatchedBankCount;
+        public final long unmatchedBankAmountVnd;
+        public final int pendingEinvoiceCount;
+        public final int webSavedEinvoiceCount;
+        public final int overdueReceivablesCount;
+        public final int missingBbntCount;
+        public final long totalKctRevenueVnd;
+        public final int zeroRevenueSwapCount;
+
+        public AccountingWorkspaceSnapshot(
+                boolean ok,
+                boolean sessionRevoked,
+                boolean offlineDemoData,
+                String entityCode,
+                String fetchedAtHm,
+                long fetchedAtEpochMs,
+                String message,
+                List<BankTransactionItem> bankTransactions,
+                List<TaxLedgerKctItem> taxLedgerEntries,
+                List<EinvoiceDraftItem> einvoiceDrafts,
+                List<ContractReceivableItem> receivables,
+                List<RevokedKeyItem> revokedKeys) {
+            this.ok = ok;
+            this.sessionRevoked = sessionRevoked;
+            this.offlineDemoData = offlineDemoData;
+            this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
+            this.fetchedAtHm = normalizeNfc(fetchedAtHm);
+            this.fetchedAtEpochMs = fetchedAtEpochMs;
+            this.message = normalizeMultilineNfc(message);
+
+            this.bankTransactions = bankTransactions == null
+                    ? Collections.<BankTransactionItem>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<BankTransactionItem>(bankTransactions));
+            this.taxLedgerEntries = taxLedgerEntries == null
+                    ? Collections.<TaxLedgerKctItem>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<TaxLedgerKctItem>(taxLedgerEntries));
+            this.einvoiceDrafts = einvoiceDrafts == null
+                    ? Collections.<EinvoiceDraftItem>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<EinvoiceDraftItem>(einvoiceDrafts));
+            this.receivables = receivables == null
+                    ? Collections.<ContractReceivableItem>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<ContractReceivableItem>(receivables));
+            this.revokedKeys = revokedKeys == null
+                    ? Collections.<RevokedKeyItem>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<RevokedKeyItem>(revokedKeys));
+
+            int unm = 0;
+            long unmVnd = 0L;
+            for (BankTransactionItem tx : this.bankTransactions) {
+                if (tx.isActionRequired()) {
+                    unm++;
+                    unmVnd += tx.amountVnd;
+                }
+            }
+            int pEinv = 0;
+            int wEinv = 0;
+            for (EinvoiceDraftItem dr : this.einvoiceDrafts) {
+                if (dr.isPendingCloudPush()) {
+                    pEinv++;
+                } else if (dr.isSavedOnEinvoiceWeb()) {
+                    wEinv++;
+                }
+            }
+            int ovd = 0;
+            int noBbnt = 0;
+            for (ContractReceivableItem cr : this.receivables) {
+                if (cr.isOverdue()) {
+                    ovd++;
+                }
+                if (cr.isMissingBbntAfterHandover()) {
+                    noBbnt++;
+                }
+            }
+            long kctSum = 0L;
+            int zeroSwaps = 0;
+            for (TaxLedgerKctItem tl : this.taxLedgerEntries) {
+                if (tl.zeroRevenuePcSwap) {
+                    zeroSwaps++;
+                } else {
+                    kctSum += tl.amountVnd;
+                }
+            }
+
+            this.unmatchedBankCount = unm;
+            this.unmatchedBankAmountVnd = unmVnd;
+            this.pendingEinvoiceCount = pEinv;
+            this.webSavedEinvoiceCount = wEinv;
+            this.overdueReceivablesCount = ovd;
+            this.missingBbntCount = noBbnt;
+            this.totalKctRevenueVnd = kctSum;
+            this.zeroRevenueSwapCount = zeroSwaps;
+        }
+
+        public String buildTaxLedgerCsvAuditReport(boolean isEn) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(isEn ? "TAX_LEDGER_KCT AUDIT SUMMARY (" : "BÁO CÁO ĐỐI CHIẾU SỔ THUẾ PHẦN MỀM KCT (")
+                    .append(LegalInfo.getEntityDisplayName(entityCode))
+                    .append(" - MST ").append(LegalInfo.getEntityTaxId(entityCode)).append(")\n");
+            sb.append(isEn ? "• Total KCT Software Revenue: " : "• Tổng doanh thu phần mềm KCT: ")
+                    .append(formatVnd(totalKctRevenueVnd, isEn))
+                    .append(isEn ? " | 0 VND Warranty PC Swaps: " : " | Số ca Đổi PC bảo hành 0 đ: ")
+                    .append(zeroRevenueSwapCount).append("\n");
+            sb.append("LedgerID | Timestamp | Category | DeviceCode | BuyerTaxID | Customer | AmountKCT | EInvoice\n");
+            for (TaxLedgerKctItem tl : taxLedgerEntries) {
+                sb.append(tl.ledgerId).append(" | ")
+                        .append(tl.recordedAt).append(" | ")
+                        .append(tl.txCategoryCode).append(" | ")
+                        .append(tl.deviceCode).append(" | ")
+                        .append(tl.buyerTaxId.isEmpty() ? "N/A" : tl.buyerTaxId).append(" | ")
+                        .append(tl.customerName).append(" | ")
+                        .append(tl.amountVnd).append(" | ")
+                        .append(tl.einvoiceDraftId.isEmpty() ? "0D_SWAP" : (tl.einvoiceDraftId + " [" + tl.einvoiceStatus + "]"))
+                        .append("\n");
+            }
+            return sb.toString().trim();
+        }
+    }
+
+    public static final class AccountingActionResult {
+        public final boolean ok;
+        public final boolean sessionRevoked;
+        public final boolean offlineDemoData;
+        public final int affectedCount;
+        public final String referenceId;
+        public final String newStatus;
+        public final String message;
+
+        public AccountingActionResult(
+                boolean ok,
+                boolean sessionRevoked,
+                boolean offlineDemoData,
+                int affectedCount,
+                String referenceId,
+                String newStatus,
+                String message) {
+            this.ok = ok;
+            this.sessionRevoked = sessionRevoked;
+            this.offlineDemoData = offlineDemoData;
+            this.affectedCount = Math.max(0, affectedCount);
+            this.referenceId = normalizeNfc(referenceId);
+            this.newStatus = normalizeNfc(newStatus);
+            this.message = normalizeMultilineNfc(message);
+        }
+    }
+
+    public static final class ManagerSignActionResult {
+        public final boolean ok;
+        public final boolean sessionRevoked;
+        public final boolean pinRejected;
+        public final boolean offlineDemoData;
+        public final String actionType;
+        public final String targetId;
+        public final String issuedAnm4Preview;
+        public final String revokedDeviceCode;
+        public final String message;
+
+        public ManagerSignActionResult(
+                boolean ok,
+                boolean sessionRevoked,
+                boolean pinRejected,
+                boolean offlineDemoData,
+                String actionType,
+                String targetId,
+                String issuedAnm4Preview,
+                String revokedDeviceCode,
+                String message) {
+            this.ok = ok;
+            this.sessionRevoked = sessionRevoked;
+            this.pinRejected = pinRejected;
+            this.offlineDemoData = offlineDemoData;
+            this.actionType = normalizeNfc(actionType);
+            this.targetId = normalizeNfc(targetId);
+            this.issuedAnm4Preview = normalizeNfc(issuedAnm4Preview);
+            this.revokedDeviceCode = normalizeNfc(revokedDeviceCode);
+            this.message = normalizeMultilineNfc(message);
+        }
+    }
+
+    public static final class TodoInboxItem {
+        public final String todoId;
+        public final String severity;
+        public final String entityCode;
+        public final String actionTarget;
+        public final int badgeCount;
+        public final long amountHintVnd;
+        public final String title;
+        public final String subtitle;
+        public final String referenceId;
+        public final String customerHint;
+
+        public TodoInboxItem(
+                String todoId,
+                String severity,
+                String entityCode,
+                String actionTarget,
+                int badgeCount,
+                long amountHintVnd,
+                String title,
+                String subtitle,
+                String referenceId,
+                String customerHint) {
+            this.todoId = normalizeNfc(todoId);
+            String sev = normalizeNfc(severity).toUpperCase(Locale.US);
+            this.severity = sev.isEmpty() ? TODO_SEV_ACTION : sev;
+            String ent = normalizeNfc(entityCode).toUpperCase(Locale.US);
+            this.entityCode = "BOTH".equals(ent) ? "BOTH" : LegalInfo.normalizeEntityCode(ent);
+            this.actionTarget = normalizeNfc(actionTarget);
+            this.badgeCount = Math.max(0, badgeCount);
+            this.amountHintVnd = Math.max(0L, amountHintVnd);
+            this.title = normalizeNfc(title);
+            this.subtitle = normalizeMultilineNfc(subtitle);
+            this.referenceId = normalizeNfc(referenceId);
+            this.customerHint = normalizeNfc(customerHint);
+        }
+    }
+
+    public static List<BankTransactionItem> parseBankTransactionsArray(JSONArray arr) {
+        List<BankTransactionItem> list = new ArrayList<BankTransactionItem>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            BankTransactionItem item = BankTransactionItem.fromJson(arr.optJSONObject(i));
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
+    }
+
+    public static List<TaxLedgerKctItem> parseTaxLedgerKctArray(JSONArray arr) {
+        List<TaxLedgerKctItem> list = new ArrayList<TaxLedgerKctItem>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            TaxLedgerKctItem item = TaxLedgerKctItem.fromJson(arr.optJSONObject(i));
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
+    }
+
+    public static List<EinvoiceDraftItem> parseEinvoiceDraftsArray(JSONArray arr) {
+        List<EinvoiceDraftItem> list = new ArrayList<EinvoiceDraftItem>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            EinvoiceDraftItem item = EinvoiceDraftItem.fromJson(arr.optJSONObject(i));
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
+    }
+
+    public static List<ContractReceivableItem> parseContractReceivablesArray(JSONArray arr) {
+        List<ContractReceivableItem> list = new ArrayList<ContractReceivableItem>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            ContractReceivableItem item = ContractReceivableItem.fromJson(arr.optJSONObject(i));
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
+    }
+
+    public static List<RevokedKeyItem> parseRevokedKeysArray(JSONArray arr) {
+        List<RevokedKeyItem> list = new ArrayList<RevokedKeyItem>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            RevokedKeyItem item = RevokedKeyItem.fromJson(arr.optJSONObject(i));
             if (item != null) {
                 list.add(item);
             }

@@ -13,4 +13,10 @@
     <string name="cstech_btn_escalate">Escalate to Manager</string>
     <string name="drive_voucher_title">Tax ID &amp; Google Drive Vouchers</string>
     <string name="drive_btn_upload">Push Voucher to Google Drive</string>
+    <string name="todo_inbox_title">Today\'s Action Inbox (To-Do)</string>
+    <string name="exec_dual_entity_title">Dual-Entity Cashflow &amp; Receivables</string>
+    <string name="accounting_desk_title">Accounting, Bank &amp; KCT E-Invoice Desk</string>
+    <string name="accounting_btn_push_einv">Push 50-Col KCT Draft to einvoice.com.vn</string>
+    <string name="manager_approval_title">Executive ANM4 Remote Signing Desk</string>
+    <string name="portal_webview_title">Secure Web Portal &amp; Word A4 Preview</string>
 </resources>

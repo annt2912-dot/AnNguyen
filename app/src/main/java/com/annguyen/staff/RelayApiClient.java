@@ -1,6 +1,7 @@
 package com.annguyen.staff;
 
 import android.content.Context;
+import android.util.Base64;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,7 +26,7 @@ import java.util.TimeZone;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Ket noi HTTPS JSON toi Google Apps Script WebApp cua An Nguyen (Nang cap Giai doan 2.1 - v1.1.0):
+ * Ket noi HTTPS JSON toi Google Apps Script WebApp cua An Nguyen (Nang cap Giai doan 3.1 - 3.3 - v1.2.0):
  * - Tu dong xu ly HTTP 302/307 Redirect cua Google Apps Script WebApp -> GoogleUserContent Echo.
  * - Ho tro kiem tra thu hoi phien tu xa (SESSION_REVOKED) va che do Kiem thu Noi bo co kiem soat.
  * - Cung cap tron bo API nghiep vu Kinh doanh / CSKH / Ky thuat tai nha:
@@ -48,8 +49,11 @@ public final class RelayApiClient {
     // Bo nho dem phien RAM theo tung phap nhan (giup chuyen An Nguyen <-> Nam Thanh tuc thi)
     private static final Map<String, StaffModels.CsTechWorkspaceSnapshot> sWorkspaceCache =
             new HashMap<String, StaffModels.CsTechWorkspaceSnapshot>();
+    private static final Map<String, StaffModels.AccountingWorkspaceSnapshot> sAccountingCache =
+            new HashMap<String, StaffModels.AccountingWorkspaceSnapshot>();
+    private static StaffModels.DualEntityExecutiveSnapshot sDualExecCache = null;
 
-    // Du lieu Kiem thu Noi bo co trang thai tren RAM (cap nhat ngay khi nhan vien bam Trinh Quan ly duyet)
+    // Du lieu Kiem thu Noi bo co trang thai tren RAM (cap nhat tuc thi giua CSKH - Ke toan - Quan ly)
     private static boolean sDemoSeeded = false;
     private static final List<StaffModels.LicenseRequestItem> sDemoRequests =
             new ArrayList<StaffModels.LicenseRequestItem>();
@@ -59,6 +63,16 @@ public final class RelayApiClient {
             new ArrayList<StaffModels.BatchContractItem>();
     private static final List<StaffModels.EquipmentWarrantyItem> sDemoWarranties =
             new ArrayList<StaffModels.EquipmentWarrantyItem>();
+    private static final List<StaffModels.BankTransactionItem> sDemoBankTx =
+            new ArrayList<StaffModels.BankTransactionItem>();
+    private static final List<StaffModels.TaxLedgerKctItem> sDemoTaxLedger =
+            new ArrayList<StaffModels.TaxLedgerKctItem>();
+    private static final List<StaffModels.EinvoiceDraftItem> sDemoEinvoiceDrafts =
+            new ArrayList<StaffModels.EinvoiceDraftItem>();
+    private static final List<StaffModels.ContractReceivableItem> sDemoReceivables =
+            new ArrayList<StaffModels.ContractReceivableItem>();
+    private static final List<StaffModels.RevokedKeyItem> sDemoRevokedKeys =
+            new ArrayList<StaffModels.RevokedKeyItem>();
 
     private RelayApiClient() {}
 
@@ -546,6 +560,34 @@ public final class RelayApiClient {
     // =========================================================================
     public static synchronized void invalidateCsTechCache() {
         sWorkspaceCache.clear();
+        sDualExecCache = null;
+    }
+
+    public static synchronized void invalidateAllWorkspaceCaches() {
+        sWorkspaceCache.clear();
+        sAccountingCache.clear();
+        sDualExecCache = null;
+    }
+
+    public static synchronized StaffModels.DualEntityExecutiveSnapshot getCachedDualEntitySnapshot() {
+        return sDualExecCache;
+    }
+
+    private static synchronized void putCachedDualEntitySnapshot(StaffModels.DualEntityExecutiveSnapshot snap) {
+        if (snap != null && snap.ok) {
+            sDualExecCache = snap;
+        }
+    }
+
+    public static synchronized StaffModels.AccountingWorkspaceSnapshot getCachedAccountingSnapshot(String entityCode) {
+        String norm = LegalInfo.normalizeEntityCode(entityCode);
+        return sAccountingCache.get(norm);
+    }
+
+    private static synchronized void putCachedAccountingSnapshot(StaffModels.AccountingWorkspaceSnapshot snap) {
+        if (snap != null && snap.ok) {
+            sAccountingCache.put(snap.entityCode, snap);
+        }
     }
 
     public static synchronized StaffModels.CsTechWorkspaceSnapshot getCachedCsTechSnapshot(String entityCode) {
@@ -1014,6 +1056,7 @@ public final class RelayApiClient {
         String previewFolder = uploadReq.buildTargetDriveTreePreview();
 
         if (session != null && session.offlineDemoMode) {
+            markDemoContractBbntUploadedIfMatched(uploadReq);
             String fakeDriveId = "DRV-DEMO-" + StaffConfig.sha256HexUpper(
                     (previewFolder + "|" + uploadReq.fileName + "|" + System.currentTimeMillis())
                             .getBytes(StandardCharsets.UTF_8)
@@ -1370,6 +1413,8 @@ public final class RelayApiClient {
                 "NAM_THANH_0318438162 / 2026 / 5901191207_CONG TY CO PHAN THUONG MAI VA DICH VU VIECAM",
                 "Bàn giao đợt tháng 12/2026 kèm bộ hướng dẫn vận hành tiếng Việt."
         ));
+
+        seedStage3AccountingAndExecutiveDemoData();
     }
 
     private static synchronized StaffModels.CsTechWorkspaceSnapshot buildDemoCsTechSnapshot(
@@ -1648,6 +1693,1724 @@ public final class RelayApiClient {
                 check.message + (isEn
                         ? " (Not in local demo directory — live registry lookup activates in Stage 4)."
                         : " (Mã chưa có sẵn trong danh bạ mẫu — tra cứu tự động toàn quốc sẽ kết nối trực tiếp ở GĐ 4).")
+        );
+    }
+
+    // =========================================================================
+    // Stage 3.1 API: Dual-Entity Executive Snapshot (An Nguyen + Nam Thanh)
+    // =========================================================================
+    public static StaffModels.DualEntityExecutiveSnapshot fetchDualEntityExecutiveSnapshot(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            boolean forceRefresh,
+            boolean isEn) {
+
+        if (!forceRefresh) {
+            StaffModels.DualEntityExecutiveSnapshot cached = getCachedDualEntitySnapshot();
+            if (cached != null && (System.currentTimeMillis() - cached.fetchedAtEpochMs) < SNAPSHOT_SOFT_CACHE_TTL_MS) {
+                return cached;
+            }
+        }
+
+        if (session != null && session.offlineDemoMode) {
+            StaffModels.DualEntityExecutiveSnapshot demo = buildDemoDualEntitySnapshot(isEn);
+            putCachedDualEntitySnapshot(demo);
+            return demo;
+        }
+
+        try {
+            String ent = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;
+            JSONObject req = new JSONObject();
+            req.put("action", "staff_executive_dual_snapshot");
+            attachSessionContext(ctx, req, session, ent);
+
+            JSONObject resp = postJsonToRelay(ctx, req);
+            if (isRevokedResponse(resp)) {
+                return new StaffModels.DualEntityExecutiveSnapshot(
+                        false,
+                        true,
+                        false,
+                        nowLocalHm(),
+                        System.currentTimeMillis(),
+                        resp.optString("message", isEn ? "Session revoked by Admin." : "Phiên làm việc đã bị thu hồi."),
+                        null,
+                        null
+                );
+            }
+
+            String code = resp.optString("code", resp.optString("errorCode", "")).trim();
+            String err = resp.optString("error", resp.optString("message", "")).trim();
+
+            if (!resp.optBoolean("ok", false)) {
+                if (SecureSessionStore.isInternalTestModeAllowed(ctx) && isStage4ActionPendingOnServer(code, err)) {
+                    StaffModels.DualEntityExecutiveSnapshot demo = buildDemoDualEntitySnapshot(isEn);
+                    putCachedDualEntitySnapshot(demo);
+                    return demo;
+                }
+                return new StaffModels.DualEntityExecutiveSnapshot(
+                        false,
+                        false,
+                        false,
+                        nowLocalHm(),
+                        System.currentTimeMillis(),
+                        err.isEmpty() ? (isEn ? "Failed to load dual-entity snapshot." : "Không tải được tổng quan 2 pháp nhân.") : err,
+                        null,
+                        null
+                );
+            }
+
+            StaffModels.EntityFinancialSummary an = StaffModels.EntityFinancialSummary.fromJson(
+                    resp.optJSONObject("anNguyen"), LegalInfo.ENTITY_CODE_AN_NGUYEN);
+            StaffModels.EntityFinancialSummary nt = StaffModels.EntityFinancialSummary.fromJson(
+                    resp.optJSONObject("namThanh"), LegalInfo.ENTITY_CODE_NAM_THANH);
+
+            StaffModels.DualEntityExecutiveSnapshot live = new StaffModels.DualEntityExecutiveSnapshot(
+                    true,
+                    false,
+                    false,
+                    nowLocalHm(),
+                    System.currentTimeMillis(),
+                    isEn ? "Synced live dual-entity figures." : "Đã đồng bộ trực tiếp số liệu 2 pháp nhân.",
+                    an,
+                    nt
+            );
+            putCachedDualEntitySnapshot(live);
+            return live;
+
+        } catch (IOException | JSONException netEx) {
+            return new StaffModels.DualEntityExecutiveSnapshot(
+                    false,
+                    false,
+                    false,
+                    nowLocalHm(),
+                    System.currentTimeMillis(),
+                    (isEn ? "Network error syncing executive snapshot: " : "Lỗi mạng khi tải tổng quan 2 pháp nhân: ")
+                            + netEx.getMessage(),
+                    null,
+                    null
+            );
+        }
+    }
+
+    // =========================================================================
+    // Stage 3.2 API 1: Fetch Accounting Workspace (Bank_Transactions, Tax_Ledger_KCT,
+    //                  Einvoice_Drafts 50-col KCT & Contract_Dossiers Receivables)
+    // =========================================================================
+    public static StaffModels.AccountingWorkspaceSnapshot fetchAccountingWorkspace(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            String entityOverride,
+            boolean forceRefresh,
+            boolean isEn) {
+
+        String targetEntity = (entityOverride != null && !entityOverride.trim().isEmpty())
+                ? LegalInfo.normalizeEntityCode(entityOverride)
+                : (session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN);
+
+        if (!forceRefresh) {
+            StaffModels.AccountingWorkspaceSnapshot cached = getCachedAccountingSnapshot(targetEntity);
+            if (cached != null && (System.currentTimeMillis() - cached.fetchedAtEpochMs) < SNAPSHOT_SOFT_CACHE_TTL_MS) {
+                return cached;
+            }
+        }
+
+        if (session != null && session.offlineDemoMode) {
+            StaffModels.AccountingWorkspaceSnapshot demo = buildDemoAccountingSnapshot(targetEntity, isEn);
+            putCachedAccountingSnapshot(demo);
+            return demo;
+        }
+
+        try {
+            JSONObject req = new JSONObject();
+            req.put("action", "staff_accounting_workspace");
+            attachSessionContext(ctx, req, session, targetEntity);
+
+            JSONObject resp = postJsonToRelay(ctx, req);
+            if (isRevokedResponse(resp)) {
+                return new StaffModels.AccountingWorkspaceSnapshot(
+                        false,
+                        true,
+                        false,
+                        targetEntity,
+                        nowLocalHm(),
+                        System.currentTimeMillis(),
+                        resp.optString("message", isEn ? "Session revoked by Admin." : "Phiên làm việc đã bị thu hồi."),
+                        Collections.<StaffModels.BankTransactionItem>emptyList(),
+                        Collections.<StaffModels.TaxLedgerKctItem>emptyList(),
+                        Collections.<StaffModels.EinvoiceDraftItem>emptyList(),
+                        Collections.<StaffModels.ContractReceivableItem>emptyList(),
+                        Collections.<StaffModels.RevokedKeyItem>emptyList()
+                );
+            }
+
+            String code = resp.optString("code", resp.optString("errorCode", "")).trim();
+            String err = resp.optString("error", resp.optString("message", "")).trim();
+
+            if (!resp.optBoolean("ok", false)) {
+                if (SecureSessionStore.isInternalTestModeAllowed(ctx) && isStage4ActionPendingOnServer(code, err)) {
+                    StaffModels.AccountingWorkspaceSnapshot demo = buildDemoAccountingSnapshot(targetEntity, isEn);
+                    putCachedAccountingSnapshot(demo);
+                    return demo;
+                }
+                return new StaffModels.AccountingWorkspaceSnapshot(
+                        false,
+                        false,
+                        false,
+                        targetEntity,
+                        nowLocalHm(),
+                        System.currentTimeMillis(),
+                        err.isEmpty() ? (isEn ? "Failed to load Accounting workspace." : "Lỗi tải phân khu Kế toán.") : err,
+                        Collections.<StaffModels.BankTransactionItem>emptyList(),
+                        Collections.<StaffModels.TaxLedgerKctItem>emptyList(),
+                        Collections.<StaffModels.EinvoiceDraftItem>emptyList(),
+                        Collections.<StaffModels.ContractReceivableItem>emptyList(),
+                        Collections.<StaffModels.RevokedKeyItem>emptyList()
+                );
+            }
+
+            StaffModels.AccountingWorkspaceSnapshot live = new StaffModels.AccountingWorkspaceSnapshot(
+                    true,
+                    false,
+                    false,
+                    targetEntity,
+                    nowLocalHm(),
+                    System.currentTimeMillis(),
+                    isEn ? "Synced live accounting & KCT ledger." : "Đã đồng bộ sổ báo Có ACB/MB & sổ thuế KCT trực tuyến.",
+                    StaffModels.parseBankTransactionsArray(resp.optJSONArray("bankTransactions")),
+                    StaffModels.parseTaxLedgerKctArray(resp.optJSONArray("taxLedgerKct")),
+                    StaffModels.parseEinvoiceDraftsArray(resp.optJSONArray("einvoiceDrafts")),
+                    StaffModels.parseContractReceivablesArray(resp.optJSONArray("contractReceivables")),
+                    StaffModels.parseRevokedKeysArray(resp.optJSONArray("revokedKeys"))
+            );
+            putCachedAccountingSnapshot(live);
+            return live;
+
+        } catch (IOException | JSONException netEx) {
+            return new StaffModels.AccountingWorkspaceSnapshot(
+                    false,
+                    false,
+                    false,
+                    targetEntity,
+                    nowLocalHm(),
+                    System.currentTimeMillis(),
+                    (isEn ? "Network error loading Accounting desk: " : "Lỗi kết nối mạng khi tải sổ Kế toán: ")
+                            + netEx.getMessage(),
+                    Collections.<StaffModels.BankTransactionItem>emptyList(),
+                    Collections.<StaffModels.TaxLedgerKctItem>emptyList(),
+                    Collections.<StaffModels.EinvoiceDraftItem>emptyList(),
+                    Collections.<StaffModels.ContractReceivableItem>emptyList(),
+                    Collections.<StaffModels.RevokedKeyItem>emptyList()
+            );
+        }
+    }
+
+    // =========================================================================
+    // Stage 3.2 API 2: Manual Reconcile Bank Credit (ACB 359061018 / MB 363155969)
+    // =========================================================================
+    public static StaffModels.AccountingActionResult reconcileBankTransactionManual(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            String txId,
+            String targetRequestId,
+            String targetDeviceCode,
+            long customContractPriceVnd,
+            boolean markNonLicenseIgnored,
+            String accountantNote,
+            boolean isEn) {
+
+        String cleanTxId = StaffModels.normalizeNfc(txId);
+        String cleanReqId = StaffModels.normalizeNfc(targetRequestId);
+        String cleanDevCode = targetDeviceCode == null || targetDeviceCode.trim().isEmpty()
+                ? "" : StaffModels.normalizeDeviceCode(targetDeviceCode);
+        String cleanNote = StaffModels.normalizeMultilineNfc(accountantNote);
+
+        if (cleanTxId.isEmpty()) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, false, 0, "", "",
+                    isEn ? "Missing Bank Transaction ID." : "Thiếu mã giao dịch ngân hàng (BTX-...)."
+            );
+        }
+        if (!markNonLicenseIgnored && cleanReqId.isEmpty() && cleanDevCode.isEmpty()) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, false, 0, cleanTxId, "",
+                    isEn ? "Please select an open request or enter Device Code ANM-..."
+                            : "Vui lòng chọn hồ sơ chờ kích hoạt hoặc nhập Mã thiết bị ANM-..."
+            );
+        }
+
+        if (session != null && session.offlineDemoMode) {
+            return applyDemoBankReconciliation(
+                    session.activeEntity,
+                    session.account,
+                    cleanTxId,
+                    cleanReqId,
+                    cleanDevCode,
+                    customContractPriceVnd,
+                    markNonLicenseIgnored,
+                    cleanNote,
+                    isEn
+            );
+        }
+
+        try {
+            String ent = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;
+            JSONObject req = new JSONObject();
+            req.put("action", "staff_reconcile_bank_tx");
+            attachSessionContext(ctx, req, session, ent);
+            req.put("txId", cleanTxId);
+            req.put("targetRequestId", cleanReqId);
+            req.put("targetDeviceCode", cleanDevCode);
+            req.put("markNonLicenseIgnored", markNonLicenseIgnored);
+            if (customContractPriceVnd >= 0L) {
+                req.put("contractOverrideVnd", customContractPriceVnd);
+            }
+            req.put("accountantNote", cleanNote);
+
+            JSONObject resp = postJsonToRelay(ctx, req);
+            if (isRevokedResponse(resp)) {
+                return new StaffModels.AccountingActionResult(
+                        false, true, false, 0, cleanTxId, "",
+                        resp.optString("message", isEn ? "Session revoked by Admin." : "Phiên làm việc đã bị thu hồi.")
+                );
+            }
+
+            String code = resp.optString("code", resp.optString("errorCode", "")).trim();
+            String err = resp.optString("error", resp.optString("message", "")).trim();
+
+            if (!resp.optBoolean("ok", false)) {
+                if (SecureSessionStore.isInternalTestModeAllowed(ctx) && isStage4ActionPendingOnServer(code, err)) {
+                    return applyDemoBankReconciliation(
+                            ent,
+                            session != null ? session.account : "ketoan",
+                            cleanTxId,
+                            cleanReqId,
+                            cleanDevCode,
+                            customContractPriceVnd,
+                            markNonLicenseIgnored,
+                            cleanNote,
+                            isEn
+                    );
+                }
+                return new StaffModels.AccountingActionResult(
+                        false, false, false, 0, cleanTxId, "",
+                        err.isEmpty() ? (isEn ? "Bank reconciliation failed." : "Không thể khớp lệnh giao dịch.") : err
+                );
+            }
+
+            invalidateAllWorkspaceCaches();
+            String newSt = resp.optString("matchStatus",
+                    markNonLicenseIgnored ? StaffModels.BANK_MATCH_IGNORED : StaffModels.BANK_MATCH_MANUAL);
+            String msg = resp.optString("message",
+                    isEn ? "Reconciled bank transaction " + cleanTxId + "."
+                            : "Đã khớp lệnh thành công giao dịch " + cleanTxId + ".");
+            return new StaffModels.AccountingActionResult(true, false, false, 1, cleanTxId, newSt, msg);
+
+        } catch (IOException | JSONException netEx) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, false, 0, cleanTxId, "",
+                    (isEn ? "Network error reconciling transaction: " : "Lỗi mạng khi khớp lệnh ngân hàng: ")
+                            + netEx.getMessage()
+            );
+        }
+    }
+
+    // =========================================================================
+    // Stage 3.2 API 3: Push 50-Col KCT E-Invoice Draft(s) to einvoice.com.vn
+    // =========================================================================
+    public static StaffModels.AccountingActionResult pushEinvoiceKctDraftToCloud(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            String draftId,
+            boolean pushAllPendingInEntity,
+            String updatedBuyerNameUpper,
+            String updatedBuyerTaxId,
+            String updatedBuyerAddress,
+            String updatedBuyerEmail,
+            boolean isEn) {
+
+        String cleanDraftId = StaffModels.normalizeNfc(draftId);
+        String cleanBuyerUpper = StaffModels.normalizeNfc(updatedBuyerNameUpper).toUpperCase(Locale.getDefault());
+        String cleanBuyerTax = StaffModels.normalizeTaxOrDvqhns(updatedBuyerTaxId);
+        String cleanAddr = StaffModels.normalizeNfc(updatedBuyerAddress);
+        String cleanEmail = StaffModels.normalizeNfc(updatedBuyerEmail);
+
+        if (!pushAllPendingInEntity && cleanDraftId.isEmpty()) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, false, 0, "", "",
+                    isEn ? "Missing E-Invoice Draft ID." : "Thiếu mã bản nháp hóa đơn KCT (EINV-...)."
+            );
+        }
+
+        if (!cleanBuyerTax.isEmpty()) {
+            StaffModels.TaxFormatCheck chk = StaffModels.validateVietnamTaxOrDvqhns(cleanBuyerTax, isEn);
+            if (!chk.valid) {
+                return new StaffModels.AccountingActionResult(
+                        false, false, false, 0, cleanDraftId, "",
+                        chk.message
+                );
+            }
+        }
+
+        String ent = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;
+
+        if (session != null && session.offlineDemoMode) {
+            return applyDemoPushEinvoiceDraft(
+                    ent,
+                    cleanDraftId,
+                    pushAllPendingInEntity,
+                    cleanBuyerUpper,
+                    cleanBuyerTax,
+                    cleanAddr,
+                    cleanEmail,
+                    isEn
+            );
+        }
+
+        try {
+            JSONObject req = new JSONObject();
+            req.put("action", "staff_push_einvoice_kct_draft");
+            attachSessionContext(ctx, req, session, ent);
+            req.put("draftId", cleanDraftId);
+            req.put("pushAllPending", pushAllPendingInEntity);
+            if (!cleanBuyerUpper.isEmpty()) {
+                req.put("buyerUnitName", cleanBuyerUpper);
+            }
+            if (!cleanBuyerTax.isEmpty()) {
+                req.put("buyerTaxId", cleanBuyerTax);
+            }
+            if (!cleanAddr.isEmpty()) {
+                req.put("buyerAddress", cleanAddr);
+            }
+            if (!cleanEmail.isEmpty()) {
+                req.put("buyerEmail", cleanEmail);
+            }
+
+            JSONObject resp = postJsonToRelay(ctx, req);
+            if (isRevokedResponse(resp)) {
+                return new StaffModels.AccountingActionResult(
+                        false, true, false, 0, cleanDraftId, "",
+                        resp.optString("message", isEn ? "Session revoked by Admin." : "Phiên làm việc đã bị thu hồi.")
+                );
+            }
+
+            String code = resp.optString("code", resp.optString("errorCode", "")).trim();
+            String err = resp.optString("error", resp.optString("message", "")).trim();
+
+            if (!resp.optBoolean("ok", false)) {
+                if (SecureSessionStore.isInternalTestModeAllowed(ctx) && isStage4ActionPendingOnServer(code, err)) {
+                    return applyDemoPushEinvoiceDraft(
+                            ent,
+                            cleanDraftId,
+                            pushAllPendingInEntity,
+                            cleanBuyerUpper,
+                            cleanBuyerTax,
+                            cleanAddr,
+                            cleanEmail,
+                            isEn
+                    );
+                }
+                return new StaffModels.AccountingActionResult(
+                        false, false, false, 0, cleanDraftId, "",
+                        err.isEmpty() ? (isEn ? "Failed to push KCT draft to einvoice.com.vn."
+                                : "Không đẩy được hóa đơn nháp KCT lên einvoice.com.vn.") : err
+                );
+            }
+
+            invalidateAllWorkspaceCaches();
+            int pushedCnt = Math.max(1, resp.optInt("pushedCount", 1));
+            String msg = resp.optString("message",
+                    isEn ? ("Pushed " + pushedCnt + " KCT 50-col draft(s) to einvoice.com.vn (ready for USB Token signature).")
+                            : ("Đã ghi " + pushedCnt + " hóa đơn nháp 50 cột KCT lên web einvoice.com.vn (chờ cắm USB Token ký phát hành)."));
+            return new StaffModels.AccountingActionResult(
+                    true, false, false, pushedCnt, cleanDraftId, StaffModels.EINV_WEB_SAVED, msg
+            );
+
+        } catch (IOException | JSONException netEx) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, false, 0, cleanDraftId, "",
+                    (isEn ? "Network error pushing KCT draft: " : "Lỗi mạng khi đẩy hóa đơn nháp lên einvoice.com.vn: ")
+                            + netEx.getMessage()
+            );
+        }
+    }
+
+    // =========================================================================
+    // Stage 3.1 & 3.2 Stateful Demo Dataset & Mutations
+    // =========================================================================
+    private static synchronized void seedStage3AccountingAndExecutiveDemoData() {
+        sDemoBankTx.clear();
+        sDemoTaxLedger.clear();
+        sDemoEinvoiceDrafts.clear();
+        sDemoReceivables.clear();
+        sDemoRevokedKeys.clear();
+
+        // 1. Bank_Transactions (An Nguyen ACB/MB 359061018 & Nam Thanh MB 363155969)
+        sDemoBankTx.add(new StaffModels.BankTransactionItem(
+                "BTX-ACB-261221-01",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "ACB",
+                "359061018",
+                12500000L,
+                "PK MAT ANH SANG Q3 TT PHAN MEM BANG THI LUC SO GD 6355IBT1A98",
+                "CONG TY TNHH PHONG KHAM CHUYEN KHOA MAT ANH SANG",
+                "2026-12-21 08:22",
+                StaffModels.BANK_MATCH_UNMATCHED,
+                "",
+                "",
+                "GMAIL_ACB_BRIDGE",
+                "Khách gõ tay nội dung chuyển khoản không kèm mã ANM-8C41-2B9E-7710 — khớp đúng số tiền thỏa thuận 12.500.000 đ."
+        ));
+
+        sDemoBankTx.add(new StaffModels.BankTransactionItem(
+                "BTX-MB-261221-02",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "MB Bank",
+                "359061018",
+                8000000L,
+                "BTL PRO1 2B116C018821 W77A102 M11B204 1056421",
+                "BENH VIEN DA KHOA KHU VUC LINH XUAN",
+                "2026-12-21 07:55",
+                StaffModels.BANK_MATCH_AUTO,
+                "REQ-261218-12",
+                "ANM-2B11-6C01-8821",
+                "WEBHOOK_MB_REALTIME",
+                "Đã tự động kích hoạt 24/7 gói PRO1 và sinh bản nháp 50 cột KCT EINV-AN-2612-01."
+        ));
+
+        sDemoBankTx.add(new StaffModels.BankTransactionItem(
+                "BTX-ACB-261220-09",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "ACB",
+                "359061018",
+                47304000L,
+                "BENH VIEN QUOC TE CARMEL TT TIEN VAT TU NHAN KHOA DOT 2 INV 588",
+                "CT CP BENH VIEN QUOC TE CARMEL",
+                "2026-12-20 15:40",
+                StaffModels.BANK_MATCH_IGNORED,
+                "",
+                "",
+                "GMAIL_ACB_BRIDGE",
+                "Khoản thu vật tư thiết bị y tế chịu thuế GTGT 5% (không thuộc diện cấp Key phần mềm KCT)."
+        ));
+
+        sDemoBankTx.add(new StaffModels.BankTransactionItem(
+                "BTX-NT-261221-01",
+                LegalInfo.ENTITY_CODE_NAM_THANH,
+                "MB Bank",
+                "363155969",
+                14000000L,
+                "CTY CP TM VA DV VIECAM TT BAN QUYEN SUAT SO 7 BTL PRO2",
+                "CONG TY CO PHAN THUONG MAI VA DICH VU VIECAM",
+                "2026-12-21 09:05",
+                StaffModels.BANK_MATCH_UNMATCHED,
+                "",
+                "",
+                "WEBHOOK_MB_REALTIME",
+                "Chuyển khoản thanh toán suất số 7 thuộc HDL-NT-2026-009 nhưng thiếu mã máy ANM-7D82-1C55-9034."
+        ));
+
+        sDemoBankTx.add(new StaffModels.BankTransactionItem(
+                "BTX-NT-261219-05",
+                LegalInfo.ENTITY_CODE_NAM_THANH,
+                "MB Bank",
+                "363155969",
+                84000000L,
+                "VIECAM THANH TOAN 06 SUAT DAU HOP DONG LO HDL NT 2026 009",
+                "CONG TY CO PHAN THUONG MAI VA DICH VU VIECAM",
+                "2026-12-19 14:18",
+                StaffModels.BANK_MATCH_MANUAL,
+                "HDL-NT-2026-009",
+                "ANM-7D82-1C55-9001",
+                "WEBHOOK_MB_REALTIME",
+                "Đã đối soát đủ 06 suất PRO2 đợt 1 và lưu nháp hóa đơn KCT trên hệ thống."
+        ));
+
+        // 2. Einvoice_Drafts (50-Col Thai Son E-Invoice KCT Non-VAT Software Drafts)
+        sDemoEinvoiceDrafts.add(new StaffModels.EinvoiceDraftItem(
+                "EINV-AN-2612-01",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "2026-12-21 07:56",
+                StaffModels.EINV_READY_EXCEL,
+                "ANM261221-8821",
+                "1",
+                "C26TAN",
+                "",
+                "BỆNH VIỆN ĐA KHOA KHU VỰC LINH XUÂN",
+                "1056421",
+                "Phường Linh Xuân, Thành phố Hồ Chí Minh, Việt Nam",
+                "tckt@bvlinhxuan.vn",
+                "Bản quyền phần mềm Bảng Thị Lực Số An Nguyên v6.0 — Gói Nâng cao 1 (PRO1) — Mã thiết bị: ANM-2B11-6C01-8821",
+                1,
+                8000000L,
+                8000000L,
+                "Thuế suất KCT (Không chịu thuế GTGT) — Chờ Kế toán bấm đẩy lên web einvoice.com.vn."
+        ));
+
+        sDemoEinvoiceDrafts.add(new StaffModels.EinvoiceDraftItem(
+                "EINV-AN-2612-00",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "2026-12-18 11:20",
+                StaffModels.EINV_WEB_SAVED,
+                "ANM261218-4410",
+                "1",
+                "C26TAN",
+                "00000591",
+                "PHÒNG KHÁM CHUYÊN KHOA MẮT SÀI Gòn TÂN BÌNH",
+                "0317818605",
+                "Quận Tân Bình, Thành phố Hồ Chí Minh, Việt Nam",
+                "ketoan@matsaigontb.vn",
+                "Bản quyền phần mềm Bảng Thị Lực Số An Nguyên v6.0 — Gói Cơ bản (BASIC) — Mã thiết bị: ANM-6A10-3C19-4410",
+                1,
+                4000000L,
+                4000000L,
+                "☁️ Đã ghi nháp thành công trên web einvoice.com.vn (chờ cắm USB Token ký cấp mã CQT)."
+        ));
+
+        sDemoEinvoiceDrafts.add(new StaffModels.EinvoiceDraftItem(
+                "EINV-NT-2612-01",
+                LegalInfo.ENTITY_CODE_NAM_THANH,
+                "2026-12-19 14:25",
+                StaffModels.EINV_READY_EXCEL,
+                "NTM261219-9001",
+                "1",
+                "C26TNT",
+                "",
+                "CÔNG TY CỔ PHẦN THƯƠNG MẠI VÀ DỊCH VỤ VIECAM",
+                "5901191207",
+                "Thành phố Pleiku, Tỉnh Gia Lai, Việt Nam",
+                "ketoan@viecam.vn",
+                "Bản quyền phần mềm Bảng Thị Lực Số — Gói Nâng cao 2 (PRO2) — Lô 06 thiết bị Đợt 1 (HDL-NT-2026-009)",
+                6,
+                14000000L,
+                84000000L,
+                "Thuế suất KCT — Sẵn sàng đẩy nháp 50 cột lên phân hệ E-Invoice Nam Thanh."
+        ));
+
+        // 3. Tax_Ledger_KCT (Separating KCT Revenue vs 0 VND Hardware Warranty PC Swaps)
+        sDemoTaxLedger.add(new StaffModels.TaxLedgerKctItem(
+                "KCT-2026-089",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "2026-12-21 07:55",
+                "CAP_MOI_KCT",
+                "REQ-261218-12",
+                "ANM-2B11-6C01-8821",
+                "BỆNH VIỆN ĐA KHOA KHU VỰC LINH XUÂN",
+                "1056421",
+                StaffModels.TIER_PRO1,
+                8000000L,
+                false,
+                "EINV-AN-2612-01",
+                StaffModels.EINV_READY_EXCEL,
+                "Thu qua MB 359061018 (BTX-MB-261221-02) — Bản quyền phần mềm độc lập diện KCT."
+        ));
+
+        sDemoTaxLedger.add(new StaffModels.TaxLedgerKctItem(
+                "KCT-2026-088",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "2026-12-19 10:15",
+                "CAP_DOI_PC_BAO_HANH_0D",
+                "REQ-261219-02",
+                "ANM-4C90-1E33-7742",
+                "BỆNH VIỆN ĐA KHOA KHU VỰC LINH XUÂN",
+                "1056421",
+                StaffModels.TIER_PRO1,
+                0L,
+                true,
+                "",
+                "KHONG_XUAT_HD_0D",
+                "[CẤP ĐỔI PC HỎNG PHẦN CỨNG - THAY THẾ MÃ CŨ ANM-0F11-2D88-1004] Bảo hành thay SSD lỗi, không phát sinh doanh thu."
+        ));
+
+        sDemoTaxLedger.add(new StaffModels.TaxLedgerKctItem(
+                "KCT-2026-087",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "2026-12-18 11:18",
+                "CAP_MOI_KCT",
+                "REQ-261218-03",
+                "ANM-6A10-3C19-4410",
+                "PHÒNG KHÁM CHUYÊN KHOA MẮT SÀI GÒN TÂN BÌNH",
+                "0317818605",
+                StaffModels.TIER_BASIC,
+                4000000L,
+                false,
+                "EINV-AN-2612-00",
+                StaffModels.EINV_WEB_SAVED,
+                "Đã ghi nháp 00000591 trên einvoice.com.vn."
+        ));
+
+        sDemoTaxLedger.add(new StaffModels.TaxLedgerKctItem(
+                "KCT-NT-2026-014",
+                LegalInfo.ENTITY_CODE_NAM_THANH,
+                "2026-12-19 14:20",
+                "CAP_MOI_KCT",
+                "HDL-NT-2026-009",
+                "ANM-7D82-1C55-9001",
+                "CÔNG TY CỔ PHẦN THƯƠNG MẠI VÀ DỊCH VỤ VIECAM",
+                "5901191207",
+                StaffModels.TIER_PRO2,
+                84000000L,
+                false,
+                "EINV-NT-2612-01",
+                StaffModels.EINV_READY_EXCEL,
+                "Kích hoạt 06 suất đầu Hợp đồng Lô 12 máy PRO2 (14.000.000 đ/máy KCT)."
+        ));
+
+        // 4. Contract_Dossiers Receivables & Missing BBNT Tracking
+        sDemoReceivables.add(new StaffModels.ContractReceivableItem(
+                "186/2026/C25TAN",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "CÔNG TY TNHH PHÒNG KHÁM CHUYÊN KHOA MẮT ÁNH SÁNG",
+                "0319261380",
+                "Cung cấp Hệ thống Khúc xạ & Bảng Thị Lực Số PRO2",
+                148000000L,
+                100000000L,
+                48000000L,
+                "2026-12-17",
+                -4,
+                true,
+                false,
+                StaffModels.DEBT_OVERDUE,
+                "Đã lắp đặt & nghiệm thu máy tại Quận 3 nhưng Kỹ thuật chưa chụp đẩy BBNT có dấu đỏ lên Google Drive; quá hạn thanh toán đợt cuối 4 ngày."
+        ));
+
+        sDemoReceivables.add(new StaffModels.ContractReceivableItem(
+                "0511/2026/HĐKT-ANM",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "BỆNH VIỆN ĐA KHOA KHU VỰC LINH XUÂN",
+                "1056421",
+                "Trang bị 10 Hệ thống Bảng Thị Lực Số Clear View AIO-24",
+                215000000L,
+                150000000L,
+                65000000L,
+                "2026-12-26",
+                5,
+                true,
+                true,
+                StaffModels.DEBT_DUE_SOON,
+                "Đã lưu đủ BBNT & Tem Serial trên Drive; Kho bạc hẹn giải ngân 30% còn lại trước ngày 26/12/2026."
+        ));
+
+        sDemoReceivables.add(new StaffModels.ContractReceivableItem(
+                "0912/2026/HĐNT-VCAM",
+                LegalInfo.ENTITY_CODE_NAM_THANH,
+                "CÔNG TY CỔ PHẦN THƯƠNG MẠI VÀ DỊCH VỤ VIECAM",
+                "5901191207",
+                "Cung cấp Cụm Thiết bị Nhãn khoa & 12 Suất PRO2",
+                468000000L,
+                350000000L,
+                118000000L,
+                "2026-12-27",
+                6,
+                true,
+                false,
+                StaffModels.DEBT_DUE_SOON,
+                "Đã giao đợt 2 nhưng còn thiếu ảnh chụp BBNT bàn giao tại cơ sở Pleiku trên nhánh Drive Nam Thanh."
+        ));
+
+        // 5. Revoked_Keys sample
+        sDemoRevokedKeys.add(new StaffModels.RevokedKeyItem(
+                "REV-2026-019",
+                LegalInfo.ENTITY_CODE_AN_NGUYEN,
+                "ANM-0F11-2D88-1004",
+                "BỆNH VIỆN ĐA KHOA KHU VỰC LINH XUÂN",
+                StaffModels.TIER_PRO1,
+                "2026-12-19 10:15",
+                "quanly@annguyenmed.vn",
+                "Hỏng ổ cứng SSD máy phòng đo số 1 — thu hồi để cấp đổi sang ANM-4C90-1E33-7742.",
+                "ANM-4C90-1E33-7742"
+        ));
+    }
+
+    private static synchronized void markDemoContractBbntUploadedIfMatched(
+            StaffModels.DriveVoucherUploadRequest uploadReq) {
+        if (uploadReq == null || !StaffModels.VOUCHER_BBNT.equalsIgnoreCase(uploadReq.voucherType)) {
+            return;
+        }
+        ensureDemoDataSeeded();
+        String normEnt = LegalInfo.normalizeEntityCode(uploadReq.entityCode);
+        String custLower = uploadReq.customerName.toLowerCase(Locale.getDefault());
+        String relLower = uploadReq.relatedCode.toLowerCase(Locale.getDefault());
+        boolean changed = false;
+
+        for (int i = 0; i < sDemoReceivables.size(); i++) {
+            StaffModels.ContractReceivableItem cr = sDemoReceivables.get(i);
+            if (!normEnt.equals(cr.entityCode) || cr.bbntUploaded) {
+                continue;
+            }
+            boolean hit = (!relLower.isEmpty() && cr.contractNo.toLowerCase(Locale.getDefault()).contains(relLower))
+                    || (!custLower.isEmpty() && cr.customerName.toLowerCase(Locale.getDefault()).contains(custLower))
+                    || (!uploadReq.customerTaxId.isEmpty() && uploadReq.customerTaxId.equals(cr.customerTaxId));
+            if (hit) {
+                sDemoReceivables.set(i, new StaffModels.ContractReceivableItem(
+                        cr.contractNo,
+                        cr.entityCode,
+                        cr.customerName,
+                        cr.customerTaxId,
+                        cr.projectTitle,
+                        cr.totalContractVnd,
+                        cr.collectedVnd,
+                        cr.outstandingVnd,
+                        cr.dueDateIso,
+                        cr.daysUntilDue,
+                        cr.handoverDelivered,
+                        true,
+                        cr.status,
+                        cr.note + " [Đã bổ sung BBNT lên Google Drive lúc " + nowLocalHm() + "]"
+                ));
+                changed = true;
+            }
+        }
+        if (changed) {
+            invalidateAllWorkspaceCaches();
+        }
+    }
+
+    private static synchronized StaffModels.EntityFinancialSummary computeDemoEntitySummary(String entityCode) {
+        ensureDemoDataSeeded();
+        String norm = LegalInfo.normalizeEntityCode(entityCode);
+        boolean isNt = LegalInfo.ENTITY_CODE_NAM_THANH.equals(norm);
+
+        long todayIn = 0L;
+        long baseMonthIn = isNt ? 350000000L : 415304000L;
+        int unmCnt = 0;
+        long unmVnd = 0L;
+
+        for (StaffModels.BankTransactionItem tx : sDemoBankTx) {
+            if (!norm.equals(tx.entityCode)) {
+                continue;
+            }
+            if (tx.txTimestamp.startsWith("2026-12-21")) {
+                todayIn += tx.amountVnd;
+            }
+            if (tx.isActionRequired()) {
+                unmCnt++;
+                unmVnd += tx.amountVnd;
+            }
+        }
+
+        int pendEinv = 0;
+        int savedEinv = 0;
+        for (StaffModels.EinvoiceDraftItem dr : sDemoEinvoiceDrafts) {
+            if (!norm.equals(dr.entityCode)) {
+                continue;
+            }
+            if (dr.isPendingCloudPush()) {
+                pendEinv++;
+            } else if (dr.isSavedOnEinvoiceWeb()) {
+                savedEinv++;
+            }
+        }
+
+        long dueSoonVnd = 0L;
+        long ovdVnd = 0L;
+        int ovdCnt = 0;
+        int noBbntCnt = 0;
+        for (StaffModels.ContractReceivableItem cr : sDemoReceivables) {
+            if (!norm.equals(cr.entityCode)) {
+                continue;
+            }
+            if (cr.isOverdue()) {
+                ovdCnt++;
+                ovdVnd += cr.outstandingVnd;
+            } else if (cr.isDueSoon()) {
+                dueSoonVnd += cr.outstandingVnd;
+            }
+            if (cr.isMissingBbntAfterHandover()) {
+                noBbntCnt++;
+            }
+        }
+
+        int openQ = 0;
+        int escCnt = 0;
+        int repCnt = 0;
+        for (StaffModels.LicenseRequestItem r : sDemoRequests) {
+            if (!norm.equals(r.entityCode)) {
+                continue;
+            }
+            if (r.isActionablePending()) {
+                openQ++;
+            }
+            if (StaffModels.STATUS_ESCALATED_MANAGER.equals(r.status)) {
+                escCnt++;
+            }
+            if (r.isReplacePcFlow() && r.isActionablePending()) {
+                repCnt++;
+            }
+        }
+
+        int remSeats = 0;
+        for (StaffModels.BatchContractItem b : sDemoBatches) {
+            if (norm.equals(b.entityCode)) {
+                remSeats += b.getRemainingSeats();
+            }
+        }
+
+        return new StaffModels.EntityFinancialSummary(
+                norm,
+                isNt ? "MB 363155969" : "ACB / MB 359061018",
+                todayIn,
+                todayIn + (isNt ? 84000000L : 51304000L),
+                baseMonthIn + todayIn,
+                unmCnt,
+                unmVnd,
+                pendEinv,
+                savedEinv,
+                dueSoonVnd,
+                ovdVnd,
+                ovdCnt,
+                noBbntCnt,
+                openQ,
+                escCnt,
+                repCnt,
+                remSeats
+        );
+    }
+
+    private static synchronized StaffModels.DualEntityExecutiveSnapshot buildDemoDualEntitySnapshot(boolean isEn) {
+        ensureDemoDataSeeded();
+        StaffModels.EntityFinancialSummary an = computeDemoEntitySummary(LegalInfo.ENTITY_CODE_AN_NGUYEN);
+        StaffModels.EntityFinancialSummary nt = computeDemoEntitySummary(LegalInfo.ENTITY_CODE_NAM_THANH);
+        return new StaffModels.DualEntityExecutiveSnapshot(
+                true,
+                false,
+                true,
+                nowLocalHm(),
+                System.currentTimeMillis(),
+                isEn ? "Internal Test Executive Snapshot (An Nguyen + Nam Thanh)."
+                        : "Tổng quan Kiểm thử Nội bộ 2 Pháp nhân (An Nguyên + Nam Thanh).",
+                an,
+                nt
+        );
+    }
+
+    private static synchronized StaffModels.AccountingWorkspaceSnapshot buildDemoAccountingSnapshot(
+            String entityCode,
+            boolean isEn) {
+        ensureDemoDataSeeded();
+        String norm = LegalInfo.normalizeEntityCode(entityCode);
+
+        List<StaffModels.BankTransactionItem> bx = new ArrayList<StaffModels.BankTransactionItem>();
+        for (StaffModels.BankTransactionItem item : sDemoBankTx) {
+            if (norm.equals(item.entityCode)) {
+                bx.add(item);
+            }
+        }
+
+        List<StaffModels.TaxLedgerKctItem> tl = new ArrayList<StaffModels.TaxLedgerKctItem>();
+        for (StaffModels.TaxLedgerKctItem item : sDemoTaxLedger) {
+            if (norm.equals(item.entityCode)) {
+                tl.add(item);
+            }
+        }
+
+        List<StaffModels.EinvoiceDraftItem> ed = new ArrayList<StaffModels.EinvoiceDraftItem>();
+        for (StaffModels.EinvoiceDraftItem item : sDemoEinvoiceDrafts) {
+            if (norm.equals(item.entityCode)) {
+                ed.add(item);
+            }
+        }
+
+        List<StaffModels.ContractReceivableItem> cr = new ArrayList<StaffModels.ContractReceivableItem>();
+        for (StaffModels.ContractReceivableItem item : sDemoReceivables) {
+            if (norm.equals(item.entityCode)) {
+                cr.add(item);
+            }
+        }
+
+        List<StaffModels.RevokedKeyItem> rk = new ArrayList<StaffModels.RevokedKeyItem>();
+        for (StaffModels.RevokedKeyItem item : sDemoRevokedKeys) {
+            if (norm.equals(item.entityCode)) {
+                rk.add(item);
+            }
+        }
+
+        return new StaffModels.AccountingWorkspaceSnapshot(
+                true,
+                false,
+                true,
+                norm,
+                nowLocalHm(),
+                System.currentTimeMillis(),
+                isEn ? "Controlled Test Accounting Dataset (" + LegalInfo.getEntityShortName(norm) + ")."
+                        : "Đang hiển thị sổ Kế toán & Hóa đơn KCT Kiểm thử (" + LegalInfo.getEntityShortName(norm) + ").",
+                bx,
+                tl,
+                ed,
+                cr,
+                rk
+        );
+    }
+
+    private static synchronized StaffModels.AccountingActionResult applyDemoBankReconciliation(
+            String entityCode,
+            String staffActor,
+            String txId,
+            String targetRequestId,
+            String targetDeviceCode,
+            long customContractPriceVnd,
+            boolean markNonLicenseIgnored,
+            String accountantNote,
+            boolean isEn) {
+
+        ensureDemoDataSeeded();
+        int foundIdx = -1;
+        StaffModels.BankTransactionItem targetTx = null;
+        for (int i = 0; i < sDemoBankTx.size(); i++) {
+            if (txId.equalsIgnoreCase(sDemoBankTx.get(i).txId)) {
+                foundIdx = i;
+                targetTx = sDemoBankTx.get(i);
+                break;
+            }
+        }
+        if (targetTx == null) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, true, 0, txId, "",
+                    isEn ? "Transaction not found: " + txId : "Không tìm thấy giao dịch: " + txId
+            );
+        }
+
+        invalidateAllWorkspaceCaches();
+
+        if (markNonLicenseIgnored) {
+            String note = accountantNote.isEmpty()
+                    ? "Kế toán xác nhận khoản thu thiết bị y tế / nội bộ (không cấp Key phần mềm)."
+                    : accountantNote;
+            sDemoBankTx.set(foundIdx, targetTx.withReconciledState(
+                    StaffModels.BANK_MATCH_IGNORED, "", "", note
+            ));
+            return new StaffModels.AccountingActionResult(
+                    true, false, true, 1, txId, StaffModels.BANK_MATCH_IGNORED,
+                    isEn ? "[Test Mode] Marked " + txId + " as Hardware / Non-License transfer."
+                            : "[Kiểm thử] Đã phân loại " + txId + " là khoản thu Thiết bị / Nội bộ."
+            );
+        }
+
+        // Locate matching LicenseRequestItem by requestId or deviceCode
+        StaffModels.LicenseRequestItem matchedReq = null;
+        int reqIdx = -1;
+        for (int i = 0; i < sDemoRequests.size(); i++) {
+            StaffModels.LicenseRequestItem r = sDemoRequests.get(i);
+            if ((!targetRequestId.isEmpty() && targetRequestId.equalsIgnoreCase(r.requestId))
+                    || (!targetDeviceCode.isEmpty() && targetDeviceCode.equalsIgnoreCase(r.deviceCode))) {
+                matchedReq = r;
+                reqIdx = i;
+                break;
+            }
+        }
+
+        String resolvedReqId = matchedReq != null ? matchedReq.requestId
+                : (targetRequestId.isEmpty() ? ("REQ-MATCH-" + (sDemoRequests.size() + 1)) : targetRequestId);
+        String resolvedDev = matchedReq != null ? matchedReq.deviceCode : targetDeviceCode;
+        String resolvedCust = matchedReq != null ? matchedReq.customerName : targetTx.senderName;
+        String resolvedTax = matchedReq != null ? matchedReq.taxId : "";
+        String resolvedMail = matchedReq != null ? matchedReq.customerEmail : "";
+        String resolvedTier = matchedReq != null ? matchedReq.requestedTier : StaffModels.TIER_PRO1;
+
+        if (matchedReq != null) {
+            long overridePrice = customContractPriceVnd >= 0L ? customContractPriceVnd : targetTx.amountVnd;
+            String updatedInternal = StaffModels.upsertContractPriceTag(
+                    matchedReq.internalNote + " [Đã nhận đủ " + StaffModels.formatVnd(targetTx.amountVnd, false)
+                            + " qua " + targetTx.bankName + " " + targetTx.txId + "]",
+                    overridePrice
+            );
+            sDemoRequests.set(reqIdx, new StaffModels.LicenseRequestItem(
+                    matchedReq.requestId,
+                    matchedReq.entityCode,
+                    matchedReq.deviceCode,
+                    matchedReq.winId,
+                    matchedReq.mbId,
+                    matchedReq.pcName,
+                    matchedReq.customerName,
+                    matchedReq.taxId,
+                    matchedReq.customerEmail,
+                    matchedReq.customerPhone,
+                    matchedReq.requestedTier,
+                    matchedReq.currentTier,
+                    matchedReq.requestType,
+                    StaffModels.STATUS_PENDING,
+                    matchedReq.quotedAmountVnd,
+                    overridePrice,
+                    matchedReq.batchCode,
+                    matchedReq.oldDeviceCode,
+                    matchedReq.expiryPolicy,
+                    matchedReq.createdAt,
+                    nowLocalIsoTimestamp(),
+                    updatedInternal,
+                    matchedReq.escalationNote,
+                    matchedReq.escalatedBy,
+                    matchedReq.issuedTokenPreview
+            ));
+        }
+
+        String audit = (accountantNote.isEmpty() ? "Khớp lệnh thủ công bởi " + staffActor : accountantNote)
+                + " -> Hồ sơ " + resolvedReqId + " (" + resolvedDev + ")";
+        sDemoBankTx.set(foundIdx, targetTx.withReconciledState(
+                StaffModels.BANK_MATCH_MANUAL, resolvedReqId, resolvedDev, audit
+        ));
+
+        // Automatically generate 50-col KCT E-Invoice Draft & Tax_Ledger_KCT record!
+        String normEnt = targetTx.entityCode;
+        boolean isNt = LegalInfo.ENTITY_CODE_NAM_THANH.equals(normEnt);
+        String newDraftId = (isNt ? "EINV-NT-2612-0" : "EINV-AN-2612-0") + (sDemoEinvoiceDrafts.size() + 2);
+        String itemDesc = "Bản quyền phần mềm Bảng Thị Lực Số An Nguyên v6.0 — "
+                + StaffModels.getTierDisplayName(resolvedTier, false)
+                + (resolvedDev.isEmpty() ? "" : (" — Mã thiết bị: " + resolvedDev));
+
+        sDemoEinvoiceDrafts.add(0, new StaffModels.EinvoiceDraftItem(
+                newDraftId,
+                normEnt,
+                nowLocalIsoTimestamp(),
+                StaffModels.EINV_READY_EXCEL,
+                resolvedReqId,
+                "1",
+                isNt ? "C26TNT" : "C26TAN",
+                "",
+                resolvedCust.toUpperCase(Locale.getDefault()),
+                resolvedTax,
+                "",
+                resolvedMail,
+                itemDesc,
+                1,
+                targetTx.amountVnd,
+                targetTx.amountVnd,
+                "Tự động tạo từ khớp lệnh báo Có " + targetTx.txId + " (Thuế suất KCT — Chờ đẩy lên einvoice.com.vn)."
+        ));
+
+        sDemoTaxLedger.add(0, new StaffModels.TaxLedgerKctItem(
+                (isNt ? "KCT-NT-2026-0" : "KCT-2026-0") + (90 + sDemoTaxLedger.size()),
+                normEnt,
+                nowLocalIsoTimestamp(),
+                "CAP_MOI_KCT",
+                resolvedReqId,
+                resolvedDev,
+                resolvedCust,
+                resolvedTax,
+                resolvedTier,
+                targetTx.amountVnd,
+                false,
+                newDraftId,
+                StaffModels.EINV_READY_EXCEL,
+                "Khớp lệnh thủ công " + targetTx.bankName + " " + targetTx.accountNumber + " (" + targetTx.txId + ")."
+        ));
+
+        return new StaffModels.AccountingActionResult(
+                true, false, true, 1, txId, StaffModels.BANK_MATCH_MANUAL,
+                isEn ? ("[Test Mode] Matched " + txId + " -> " + resolvedReqId + " & created KCT draft " + newDraftId + ".")
+                        : ("[Kiểm thử] Đã khớp lệnh " + txId + " vào hồ sơ " + resolvedReqId
+                        + " và khởi tạo Hóa đơn nháp KCT " + newDraftId + "!")
+        );
+    }
+
+    private static synchronized StaffModels.AccountingActionResult applyDemoPushEinvoiceDraft(
+            String entityCode,
+            String draftId,
+            boolean pushAllPending,
+            String updatedBuyerUpper,
+            String updatedBuyerTax,
+            String updatedAddr,
+            String updatedEmail,
+            boolean isEn) {
+
+        ensureDemoDataSeeded();
+        String normEnt = LegalInfo.normalizeEntityCode(entityCode);
+        int pushed = 0;
+
+        for (int i = 0; i < sDemoEinvoiceDrafts.size(); i++) {
+            StaffModels.EinvoiceDraftItem cur = sDemoEinvoiceDrafts.get(i);
+            boolean shouldPush = pushAllPending
+                    ? (normEnt.equals(cur.entityCode) && cur.isPendingCloudPush())
+                    : draftId.equalsIgnoreCase(cur.draftId);
+            if (!shouldPush) {
+                continue;
+            }
+            String allocNo = String.format(Locale.US, "%08d", 592 + i + pushed);
+            String syncMsg = "☁️ Đã đẩy nháp 50 cột KCT lên web einvoice.com.vn lúc " + nowLocalHm()
+                    + " (Số tham chiếu nháp #" + allocNo + " — chờ cắm USB Token ký cấp mã CQT).";
+            StaffModels.EinvoiceDraftItem updated = cur.withUpdatedBuyerAndCloudPushed(
+                    pushAllPending ? "" : updatedBuyerUpper,
+                    pushAllPending ? "" : updatedBuyerTax,
+                    pushAllPending ? "" : updatedAddr,
+                    pushAllPending ? "" : updatedEmail,
+                    allocNo,
+                    syncMsg
+            );
+            sDemoEinvoiceDrafts.set(i, updated);
+            pushed++;
+
+            // Sync status onto Tax_Ledger_KCT entry
+            for (int j = 0; j < sDemoTaxLedger.size(); j++) {
+                StaffModels.TaxLedgerKctItem tl = sDemoTaxLedger.get(j);
+                if (updated.draftId.equalsIgnoreCase(tl.einvoiceDraftId)) {
+                    sDemoTaxLedger.set(j, new StaffModels.TaxLedgerKctItem(
+                            tl.ledgerId,
+                            tl.entityCode,
+                            tl.recordedAt,
+                            tl.txCategoryCode,
+                            tl.requestId,
+                            tl.deviceCode,
+                            updated.buyerUnitName,
+                            updated.buyerTaxId,
+                            tl.tier,
+                            tl.amountVnd,
+                            tl.zeroRevenuePcSwap,
+                            tl.einvoiceDraftId,
+                            StaffModels.EINV_WEB_SAVED,
+                            tl.taxAuditNote + " [Đã ghi nháp einvoice.com.vn #" + allocNo + "]"
+                    ));
+                }
+            }
+        }
+
+        if (pushed == 0) {
+            return new StaffModels.AccountingActionResult(
+                    false, false, true, 0, draftId, "",
+                    isEn ? "No pending KCT draft found to push." : "Không còn hóa đơn nháp KCT nào đang chờ đẩy."
+            );
+        }
+
+        invalidateAllWorkspaceCaches();
+        return new StaffModels.AccountingActionResult(
+                true, false, true, pushed, draftId, StaffModels.EINV_WEB_SAVED,
+                isEn ? ("[Test Mode] Pushed " + pushed + " KCT 50-col draft(s) straight to einvoice.com.vn!")
+                        : ("[Kiểm thử] Đã đẩy ngầm " + pushed + " hóa đơn nháp 50 cột KCT lên web einvoice.com.vn thành công!")
+        );
+    }
+
+    // =========================================================================
+    // Stage 3.3 API: Remote 1-Tap Manager ANM4 Signing (Issue / Replace PC / Revoke / Reject)
+    // Security rule: signingPin is NEVER saved on device storage; transmitted once via HTTPS TLS.
+    // =========================================================================
+    public static StaffModels.ManagerSignActionResult executeManagerSignAction(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            String managerAction,
+            String requestId,
+            String deviceCode,
+            String oldDeviceCode,
+            String customerName,
+            String customerTaxId,
+            String approvedTier,
+            String expiryPolicy,
+            long contractOverrideVnd,
+            String reasonOrNote,
+            String signingPin,
+            boolean isEn) {
+
+        if (session == null || !StaffConfig.ROLE_MANAGER_ADMIN.equals(session.role)) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, false, false, managerAction, requestId, "", "",
+                    isEn ? "Only Manager / Director accounts can authorize ANM4 signing."
+                            : "Chỉ tài khoản Quản lý / Ban Giám đốc mới có quyền ký duyệt ANM4."
+            );
+        }
+
+        String cleanAction = StaffModels.normalizeNfc(managerAction).toUpperCase(Locale.US);
+        String cleanReqId = StaffModels.normalizeNfc(requestId);
+        String cleanDev = StaffModels.normalizeDeviceCode(deviceCode);
+        String cleanOldDev = oldDeviceCode == null || oldDeviceCode.trim().isEmpty()
+                ? "" : StaffModels.normalizeDeviceCode(oldDeviceCode);
+        String cleanCust = StaffModels.normalizeNfc(customerName);
+        String cleanTax = StaffModels.normalizeTaxOrDvqhns(customerTaxId);
+        String cleanTier = StaffModels.normalizeTier(approvedTier);
+        String cleanExp = StaffModels.normalizeNfc(expiryPolicy).toUpperCase(Locale.US);
+        if (cleanExp.isEmpty()) {
+            cleanExp = "PERPETUAL";
+        }
+        String cleanNote = StaffModels.normalizeMultilineNfc(reasonOrNote);
+        String transientPin = signingPin == null ? "" : signingPin.trim();
+
+        boolean requiresPin = !StaffModels.MGR_ACTION_REJECT.equals(cleanAction);
+        if (requiresPin && transientPin.length() < 6) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, true, false, cleanAction, cleanReqId, "", "",
+                    isEn ? "ANM4 Signing PIN must be at least 6 characters."
+                            : "Vui lòng nhập Mã PIN Ký số ANM4 hợp lệ (tối thiểu 6 ký tự)."
+            );
+        }
+
+        if ((StaffModels.MGR_ACTION_REVOKE_KEY.equals(cleanAction)
+                || StaffModels.MGR_ACTION_REJECT.equals(cleanAction)) && cleanNote.isEmpty()) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, false, false, cleanAction, cleanReqId, "", "",
+                    isEn ? "Please enter a clear reason for Revoke / Rejection audit trail."
+                            : "Vui lòng nhập rõ lý do Thu hồi Key / Từ chối để lưu vết kiểm toán."
+            );
+        }
+
+        if (StaffModels.MGR_ACTION_REVOKE_KEY.equals(cleanAction)
+                && cleanDev.isEmpty() && cleanReqId.isEmpty()) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, false, false, cleanAction, "", "", "",
+                    isEn ? "Missing Device Code ANM-... to revoke."
+                            : "Vui lòng nhập Mã thiết bị ANM-... cần thu hồi bản quyền."
+            );
+        }
+
+        String ent = session.activeEntity;
+
+        if (session.offlineDemoMode) {
+            return applyDemoManagerSignAction(
+                    ent,
+                    session.account,
+                    cleanAction,
+                    cleanReqId,
+                    cleanDev,
+                    cleanOldDev,
+                    cleanCust,
+                    cleanTax,
+                    cleanTier,
+                    cleanExp,
+                    contractOverrideVnd,
+                    cleanNote,
+                    transientPin,
+                    isEn
+            );
+        }
+
+        try {
+            JSONObject req = new JSONObject();
+            req.put("action", "staff_manager_sign_action");
+            attachSessionContext(ctx, req, session, ent);
+            req.put("managerAction", cleanAction);
+            req.put("requestId", cleanReqId);
+            req.put("deviceCode", cleanDev);
+            req.put("oldDeviceCode", cleanOldDev);
+            req.put("customerName", cleanCust);
+            req.put("customerTaxId", cleanTax);
+            req.put("approvedTier", cleanTier);
+            req.put("expiryPolicy", cleanExp);
+            if (contractOverrideVnd >= 0L) {
+                req.put("contractOverrideVnd", contractOverrideVnd);
+            }
+            req.put("reasonOrNote", cleanNote);
+            if (requiresPin) {
+                req.put("signingPin", transientPin);
+            }
+
+            JSONObject resp = postJsonToRelay(ctx, req);
+            if (isRevokedResponse(resp)) {
+                return new StaffModels.ManagerSignActionResult(
+                        false, true, false, false, cleanAction, cleanReqId, "", "",
+                        resp.optString("message", isEn ? "Session revoked by Admin." : "Phiên làm việc đã bị thu hồi.")
+                );
+            }
+
+            String code = resp.optString("code", resp.optString("errorCode", "")).trim();
+            String err = resp.optString("error", resp.optString("message", "")).trim();
+
+            if (!resp.optBoolean("ok", false)) {
+                boolean isPinErr = "PIN_REJECTED".equalsIgnoreCase(code)
+                        || "INVALID_PIN".equalsIgnoreCase(code)
+                        || err.toUpperCase(Locale.US).contains("PIN");
+                if (!isPinErr && SecureSessionStore.isInternalTestModeAllowed(ctx)
+                        && isStage4ActionPendingOnServer(code, err)) {
+                    return applyDemoManagerSignAction(
+                            ent,
+                            session.account,
+                            cleanAction,
+                            cleanReqId,
+                            cleanDev,
+                            cleanOldDev,
+                            cleanCust,
+                            cleanTax,
+                            cleanTier,
+                            cleanExp,
+                            contractOverrideVnd,
+                            cleanNote,
+                            transientPin,
+                            isEn
+                    );
+                }
+                return new StaffModels.ManagerSignActionResult(
+                        false,
+                        false,
+                        isPinErr,
+                        false,
+                        cleanAction,
+                        cleanReqId,
+                        "",
+                        "",
+                        err.isEmpty() ? (isEn ? "Remote signing action failed." : "Không thực hiện được lệnh ký duyệt từ xa.") : err
+                );
+            }
+
+            invalidateAllWorkspaceCaches();
+            String issuedToken = resp.optString("issuedAnm4Token", resp.optString("issuedTokenPreview", ""));
+            String revokedDev = resp.optString("revokedDeviceCode", cleanOldDev);
+            String msg = resp.optString("message",
+                    isEn ? "Authorized remote ANM4 action successfully."
+                            : "Đã thực thi lệnh ký số ANM4 từ xa thành công.");
+            return new StaffModels.ManagerSignActionResult(
+                    true, false, false, false, cleanAction,
+                    cleanReqId.isEmpty() ? cleanDev : cleanReqId,
+                    issuedToken, revokedDev, msg
+            );
+
+        } catch (IOException | JSONException netEx) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, false, false, cleanAction, cleanReqId, "", "",
+                    (isEn ? "Network error executing remote sign: " : "Lỗi mạng khi gửi lệnh ký duyệt ANM4: ")
+                            + netEx.getMessage()
+            );
+        }
+    }
+
+    private static synchronized StaffModels.ManagerSignActionResult applyDemoManagerSignAction(
+            String entityCode,
+            String managerActor,
+            String cleanAction,
+            String cleanReqId,
+            String cleanDev,
+            String cleanOldDev,
+            String cleanCust,
+            String cleanTax,
+            String cleanTier,
+            String cleanExp,
+            long contractOverrideVnd,
+            String cleanNote,
+            String transientPin,
+            boolean isEn) {
+
+        ensureDemoDataSeeded();
+        boolean requiresPin = !StaffModels.MGR_ACTION_REJECT.equals(cleanAction);
+        if (requiresPin && ("000000".equals(transientPin) || "111111".equals(transientPin))) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, true, true, cleanAction, cleanReqId, "", "",
+                    isEn ? "[Test Mode] Invalid ANM4 Signing PIN (SEALED_ANM4_KEYBUNDLE decryption rejected)."
+                            : "[Kiểm thử] Sai Mã PIN Ký số ANM4 (không mở được phong bì khóa ANMSEAL1)."
+            );
+        }
+
+        // Locate request item if requestId or deviceCode matches
+        int reqIdx = -1;
+        StaffModels.LicenseRequestItem targetReq = null;
+        for (int i = 0; i < sDemoRequests.size(); i++) {
+            StaffModels.LicenseRequestItem r = sDemoRequests.get(i);
+            if ((!cleanReqId.isEmpty() && cleanReqId.equalsIgnoreCase(r.requestId))
+                    || (!cleanDev.isEmpty() && cleanDev.equalsIgnoreCase(r.deviceCode))) {
+                reqIdx = i;
+                targetReq = r;
+                break;
+            }
+        }
+
+        String normEnt = targetReq != null ? targetReq.entityCode : LegalInfo.normalizeEntityCode(entityCode);
+        String resolvedReqId = targetReq != null ? targetReq.requestId : cleanReqId;
+        String resolvedDev = !cleanDev.isEmpty() ? cleanDev : (targetReq != null ? targetReq.deviceCode : "");
+        String resolvedOldDev = !cleanOldDev.isEmpty() ? cleanOldDev : (targetReq != null ? targetReq.oldDeviceCode : "");
+        String resolvedCust = !cleanCust.isEmpty() ? cleanCust
+                : (targetReq != null ? targetReq.customerName : "Đơn vị Phòng khám / Bệnh viện");
+        String resolvedTax = !cleanTax.isEmpty() ? cleanTax : (targetReq != null ? targetReq.taxId : "");
+
+        invalidateAllWorkspaceCaches();
+
+        // 1. REJECT_TICKET
+        if (StaffModels.MGR_ACTION_REJECT.equals(cleanAction)) {
+            if (targetReq == null) {
+                return new StaffModels.ManagerSignActionResult(
+                        false, false, false, true, cleanAction, cleanReqId, "", "",
+                        isEn ? "Request not found to reject." : "Không tìm thấy hồ sơ cần từ chối."
+                );
+            }
+            sDemoRequests.set(reqIdx, new StaffModels.LicenseRequestItem(
+                    targetReq.requestId,
+                    targetReq.entityCode,
+                    targetReq.deviceCode,
+                    targetReq.winId,
+                    targetReq.mbId,
+                    targetReq.pcName,
+                    targetReq.customerName,
+                    targetReq.taxId,
+                    targetReq.customerEmail,
+                    targetReq.customerPhone,
+                    targetReq.requestedTier,
+                    targetReq.currentTier,
+                    targetReq.requestType,
+                    StaffModels.STATUS_REJECTED,
+                    targetReq.quotedAmountVnd,
+                    targetReq.contractOverrideVnd,
+                    targetReq.batchCode,
+                    targetReq.oldDeviceCode,
+                    targetReq.expiryPolicy,
+                    targetReq.createdAt,
+                    nowLocalIsoTimestamp(),
+                    targetReq.internalNote + " [Quản lý từ chối: " + cleanNote + "]",
+                    targetReq.escalationNote,
+                    targetReq.escalatedBy,
+                    ""
+            ));
+            return new StaffModels.ManagerSignActionResult(
+                    true, false, false, true, cleanAction, resolvedReqId, "", "",
+                    isEn ? ("[Test Mode] Rejected ticket " + resolvedReqId + ".")
+                            : ("[Kiểm thử] Đã từ chối / trả hồ sơ " + resolvedReqId + " kèm ghi chú của Quản lý.")
+            );
+        }
+
+        // 2. REVOKE_KEY
+        if (StaffModels.MGR_ACTION_REVOKE_KEY.equals(cleanAction)) {
+            if (targetReq != null) {
+                sDemoRequests.set(reqIdx, new StaffModels.LicenseRequestItem(
+                        targetReq.requestId,
+                        targetReq.entityCode,
+                        targetReq.deviceCode,
+                        targetReq.winId,
+                        targetReq.mbId,
+                        targetReq.pcName,
+                        targetReq.customerName,
+                        targetReq.taxId,
+                        targetReq.customerEmail,
+                        targetReq.customerPhone,
+                        targetReq.requestedTier,
+                        targetReq.currentTier,
+                        targetReq.requestType,
+                        StaffModels.STATUS_REVOKED_REPLACED,
+                        targetReq.quotedAmountVnd,
+                        targetReq.contractOverrideVnd,
+                        targetReq.batchCode,
+                        targetReq.oldDeviceCode,
+                        targetReq.expiryPolicy,
+                        targetReq.createdAt,
+                        nowLocalIsoTimestamp(),
+                        targetReq.internalNote + " [THU HỒI KEY bởi " + managerActor + ": " + cleanNote + "]",
+                        targetReq.escalationNote,
+                        targetReq.escalatedBy,
+                        ""
+                ));
+            }
+            String revId = "REV-2026-" + String.format(Locale.US, "%03d", 20 + sDemoRevokedKeys.size());
+            sDemoRevokedKeys.add(0, new StaffModels.RevokedKeyItem(
+                    revId,
+                    normEnt,
+                    resolvedDev,
+                    resolvedCust,
+                    cleanTier,
+                    nowLocalIsoTimestamp(),
+                    managerActor,
+                    cleanNote,
+                    ""
+            ));
+            return new StaffModels.ManagerSignActionResult(
+                    true, false, false, true, cleanAction,
+                    resolvedDev.isEmpty() ? resolvedReqId : resolvedDev,
+                    "", resolvedDev,
+                    isEn ? ("[Test Mode] Revoked key for " + resolvedDev + " (logged in Revoked_Keys).")
+                            : ("[Kiểm thử] Đã ký thu hồi bản quyền thiết bị " + resolvedDev
+                            + " và ghi vào sổ Revoked_Keys (" + revId + ").")
+            );
+        }
+
+        // 3. ISSUE_ANM4 or REPLACE_PC
+        if (targetReq == null) {
+            return new StaffModels.ManagerSignActionResult(
+                    false, false, false, true, cleanAction, cleanReqId, "", "",
+                    isEn ? "Open ticket not found for signing." : "Không tìm thấy hồ sơ chờ ký cấp phép."
+            );
+        }
+
+        boolean isSwap = StaffModels.MGR_ACTION_REPLACE_PC.equals(cleanAction)
+                || targetReq.isReplacePcFlow()
+                || !resolvedOldDev.isEmpty();
+
+        String rawPayload = "VER=4\nOWNER=" + LegalInfo.AN_COMPANY_NAME_VI
+                + "\nENTITY=" + normEnt
+                + "\nDEV=" + resolvedDev
+                + "\nTIER=" + cleanTier
+                + "\nEXP=" + cleanExp
+                + "\nCUST=" + resolvedCust
+                + "\nISSUED=" + nowUtcIso();
+        String b64Body = Base64.encodeToString(rawPayload.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String sigHex = StaffConfig.sha256HexUpper((rawPayload + "|" + transientPin).getBytes(StandardCharsets.UTF_8));
+        String simulatedAnm4 = "ANM4." + b64Body + ".DEMO_RSA2048_" + sigHex.substring(0, 24);
+
+        long finalAmount = isSwap ? 0L
+                : (contractOverrideVnd >= 0L ? contractOverrideVnd : targetReq.getEffectiveAmountVnd());
+        String mergedInternal = StaffModels.upsertContractPriceTag(
+                targetReq.internalNote
+                        + (cleanNote.isEmpty() ? "" : (" [GĐ duyệt: " + cleanNote + "]")),
+                finalAmount
+        );
+
+        StaffModels.LicenseRequestItem approvedItem = new StaffModels.LicenseRequestItem(
+                targetReq.requestId,
+                normEnt,
+                resolvedDev,
+                targetReq.winId,
+                targetReq.mbId,
+                targetReq.pcName,
+                resolvedCust,
+                resolvedTax,
+                targetReq.customerEmail,
+                targetReq.customerPhone,
+                cleanTier,
+                targetReq.currentTier,
+                isSwap ? StaffModels.REQ_TYPE_REPLACE_PC : targetReq.requestType,
+                StaffModels.STATUS_APPROVED,
+                targetReq.quotedAmountVnd,
+                finalAmount,
+                targetReq.batchCode,
+                resolvedOldDev,
+                cleanExp,
+                targetReq.createdAt,
+                nowLocalIsoTimestamp(),
+                mergedInternal,
+                targetReq.escalationNote,
+                targetReq.escalatedBy,
+                simulatedAnm4
+        );
+        sDemoRequests.set(reqIdx, approvedItem);
+
+        if (isSwap) {
+            if (!resolvedOldDev.isEmpty()) {
+                for (int k = 0; k < sDemoRequests.size(); k++) {
+                    StaffModels.LicenseRequestItem oldR = sDemoRequests.get(k);
+                    if (k != reqIdx && resolvedOldDev.equalsIgnoreCase(oldR.deviceCode)) {
+                        sDemoRequests.set(k, new StaffModels.LicenseRequestItem(
+                                oldR.requestId, oldR.entityCode, oldR.deviceCode, oldR.winId, oldR.mbId,
+                                oldR.pcName, oldR.customerName, oldR.taxId, oldR.customerEmail, oldR.customerPhone,
+                                oldR.requestedTier, oldR.currentTier, oldR.requestType,
+                                StaffModels.STATUS_REVOKED_REPLACED,
+                                oldR.quotedAmountVnd, oldR.contractOverrideVnd, oldR.batchCode, oldR.oldDeviceCode,
+                                oldR.expiryPolicy, oldR.createdAt, nowLocalIsoTimestamp(),
+                                oldR.internalNote + " [Thu hồi tự động do đổi sang máy mới " + resolvedDev + "]",
+                                oldR.escalationNote, oldR.escalatedBy, ""
+                        ));
+                    }
+                }
+                sDemoRevokedKeys.add(0, new StaffModels.RevokedKeyItem(
+                        "REV-2026-" + String.format(Locale.US, "%03d", 20 + sDemoRevokedKeys.size()),
+                        normEnt,
+                        resolvedOldDev,
+                        resolvedCust,
+                        cleanTier,
+                        nowLocalIsoTimestamp(),
+                        managerActor,
+                        cleanNote.isEmpty() ? "Đổi PC hỏng phần cứng bảo hành" : cleanNote,
+                        resolvedDev
+                ));
+            }
+
+            sDemoTaxLedger.add(0, new StaffModels.TaxLedgerKctItem(
+                    "KCT-SWAP-" + (90 + sDemoTaxLedger.size()),
+                    normEnt,
+                    nowLocalIsoTimestamp(),
+                    "CAP_DOI_PC_BAO_HANH_0D",
+                    resolvedReqId,
+                    resolvedDev,
+                    resolvedCust,
+                    resolvedTax,
+                    cleanTier,
+                    0L,
+                    true,
+                    "",
+                    "KHONG_XUAT_HD_0D",
+                    "[CẤP ĐỔI PC HỎNG PHẦN CỨNG - THAY THẾ MÃ CŨ "
+                            + (resolvedOldDev.isEmpty() ? "N/A" : resolvedOldDev) + "] "
+                            + (cleanNote.isEmpty() ? "Duyệt ký PIN từ xa bởi " + managerActor : cleanNote)
+            ));
+
+            return new StaffModels.ManagerSignActionResult(
+                    true, false, false, true, StaffModels.MGR_ACTION_REPLACE_PC,
+                    resolvedReqId, simulatedAnm4, resolvedOldDev,
+                    isEn ? ("[Test Mode] Revoked old PC " + resolvedOldDev + ", issued new ANM4 for "
+                            + resolvedDev + " & logged 0 VND swap in Tax_Ledger_KCT!")
+                            : ("[Kiểm thử] Đã thu hồi máy cũ " + resolvedOldDev
+                            + ", ký cấp mã ANM4 mới cho " + resolvedDev
+                            + " và ghi bút toán bảo hành 0 đ vào sổ Tax_Ledger_KCT!")
+            );
+        }
+
+        // Update Batch_Contracts seat counter if part of a hospital/chain batch
+        if (!targetReq.batchCode.isEmpty()) {
+            for (int b = 0; b < sDemoBatches.size(); b++) {
+                StaffModels.BatchContractItem bc = sDemoBatches.get(b);
+                if (targetReq.batchCode.equalsIgnoreCase(bc.batchCode)) {
+                    String mergedCsv = bc.activatedDevicesCsv.isEmpty()
+                            ? resolvedDev
+                            : (bc.activatedDevicesCsv.contains(resolvedDev)
+                            ? bc.activatedDevicesCsv : (bc.activatedDevicesCsv + ", " + resolvedDev));
+                    sDemoBatches.set(b, new StaffModels.BatchContractItem(
+                            bc.batchCode,
+                            bc.contractNo,
+                            bc.entityCode,
+                            bc.customerName,
+                            bc.taxId,
+                            bc.tier,
+                            bc.expiryPolicy,
+                            bc.totalSeats,
+                            Math.min(bc.totalSeats, bc.activatedSeats + 1),
+                            Math.max(0, bc.pendingPinSeats - 1),
+                            bc.validUntil,
+                            bc.status,
+                            mergedCsv,
+                            bc.note
+                    ));
+                    break;
+                }
+            }
+        }
+
+        // Record KCT Tax Ledger & 50-Col E-Invoice Draft if not already created for this requestId
+        boolean ledgerExists = false;
+        for (StaffModels.TaxLedgerKctItem tl : sDemoTaxLedger) {
+            if (resolvedReqId.equalsIgnoreCase(tl.requestId)) {
+                ledgerExists = true;
+                break;
+            }
+        }
+        if (!ledgerExists) {
+            boolean isNt = LegalInfo.ENTITY_CODE_NAM_THANH.equals(normEnt);
+            String draftId = finalAmount > 0L
+                    ? ((isNt ? "EINV-NT-2612-0" : "EINV-AN-2612-0") + (sDemoEinvoiceDrafts.size() + 2))
+                    : "";
+            if (finalAmount > 0L) {
+                sDemoEinvoiceDrafts.add(0, new StaffModels.EinvoiceDraftItem(
+                        draftId,
+                        normEnt,
+                        nowLocalIsoTimestamp(),
+                        StaffModels.EINV_READY_EXCEL,
+                        resolvedReqId,
+                        "1",
+                        isNt ? "C26TNT" : "C26TAN",
+                        "",
+                        resolvedCust.toUpperCase(Locale.getDefault()),
+                        resolvedTax,
+                        "",
+                        targetReq.customerEmail,
+                        "Bản quyền phần mềm Bảng Thị Lực Số An Nguyên v6.0 — "
+                                + StaffModels.getTierDisplayName(cleanTier, false)
+                                + " — Mã thiết bị: " + resolvedDev,
+                        1,
+                        finalAmount,
+                        finalAmount,
+                        "Sinh tự động khi Quản lý ký PIN cấp phép từ xa (" + resolvedReqId + ") — Thuế suất KCT."
+                ));
+            }
+            String cat = StaffModels.REQ_TYPE_UPGRADE.equals(targetReq.requestType) ? "NANG_CAP_GOI_KCT"
+                    : (StaffModels.REQ_TYPE_RENEW.equals(targetReq.requestType) ? "GIA_HAN_KCT" : "CAP_MOI_KCT");
+            sDemoTaxLedger.add(0, new StaffModels.TaxLedgerKctItem(
+                    (isNt ? "KCT-NT-2026-0" : "KCT-2026-0") + (90 + sDemoTaxLedger.size()),
+                    normEnt,
+                    nowLocalIsoTimestamp(),
+                    cat,
+                    resolvedReqId,
+                    resolvedDev,
+                    resolvedCust,
+                    resolvedTax,
+                    cleanTier,
+                    finalAmount,
+                    false,
+                    draftId,
+                    draftId.isEmpty() ? "NO_INVOICE_0D" : StaffModels.EINV_READY_EXCEL,
+                    "Ký số PIN ANM4 từ xa bởi " + managerActor
+                            + (cleanNote.isEmpty() ? "" : (" (" + cleanNote + ")"))
+            ));
+        }
+
+        return new StaffModels.ManagerSignActionResult(
+                true, false, false, true, StaffModels.MGR_ACTION_ISSUE_ANM4,
+                resolvedReqId, simulatedAnm4, "",
+                isEn ? ("[Test Mode] Signed & issued ANM4 license (" + cleanTier + ") for " + resolvedDev + "!")
+                        : ("[Kiểm thử] Đã ký số PIN cấp mã ANM4 gói " + cleanTier + " cho thiết bị " + resolvedDev + " thành công!")
         );
     }
 }

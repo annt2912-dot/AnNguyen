@@ -1,0 +1,15 @@
+========================================================================
+THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v1.3.0_Official (BUILD 4)
+========================================================================
+Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)
+Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)
+Kenh phat hanh OTA: Staff_Apk_Releases (Nang cap de tu v1.0.0 / v1.1.0 / v1.2.0)
+Ten tep APK       : AnNguyen_Staff_v1.3.0_Official.apk
+Package ID        : com.annguyen.staff
+VersionCode       : 4
+Phien ban SemVer  : 1.3.0
+Thoi gian Build   : 2026-12-21 07:34:11 UTC
+Dung luong (Bytes): 322116
+Ma bam SHA-256    : 6491D165C66A730027A8142B4227CEBCA1F2030793C82669E572DB13CF612018
+Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|4|1.3.0|6491D165C66A730027A8142B4227CEBCA1F2030793C82669E572DB13CF612018|322116
+========================================================================

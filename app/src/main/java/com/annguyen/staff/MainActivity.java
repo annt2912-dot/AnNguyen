@@ -31,11 +31,12 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 2.3 - v1.1.0 Build 2):
+ * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 4 Official - v1.3.0 Build 4):
  * - Song ngu Viet / Anh, toi uu thao tac 1 tay tren man hinh doc.
  * - Thanh chuyen doi nhanh 2 phap nhan: An Nguyen (0317818605) <-> Nam Thanh (0318438162).
  * - Trung tam Cap nhat OTA (Staff_Apk_Releases): tu kiem tra ngam + nut bam thu cong chu ky cho
@@ -102,7 +103,7 @@ public final class MainActivity extends Activity {
         uiHandler.post(cooldownCountdownRunnable);
 
         verifyRemoteSessionHeartbeat();
-        warmUpCsTechWorkspaceSnapshot();
+        warmUpAllRoleSnapshots(false);
 
         OtaUpdateManager.OtaReleaseInfo cachedRel = OtaUpdateManager.getCachedAvailableRelease(this);
         if (cachedRel != null && cachedRel.isMandatory) {
@@ -209,42 +210,187 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void warmUpCsTechWorkspaceSnapshot() {
+    private void warmUpAllRoleSnapshots(final boolean forceRefresh) {
         final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
         if (sess == null) {
             return;
         }
-        if (!StaffConfig.ROLE_STAFF_TECH_CS.equals(sess.role)
-                && !StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
-            return;
-        }
-        if (RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity) != null) {
-            return;
-        }
         final boolean isEn = StaffConfig.isEnglish(this);
+        final boolean needCs = StaffConfig.ROLE_STAFF_TECH_CS.equals(sess.role)
+                || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role);
+        final boolean needAcc = StaffConfig.ROLE_ACCOUNTANT.equals(sess.role)
+                || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role);
+
+        boolean hasExec = RelayApiClient.getCachedDualEntitySnapshot() != null;
+        boolean hasCs = !needCs || (RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity) != null);
+        boolean hasAcc = !needAcc || (RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity) != null);
+        if (!forceRefresh && hasExec && hasCs && hasAcc) {
+            return;
+        }
+
         ioExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                final StaffModels.CsTechWorkspaceSnapshot snap =
-                        RelayApiClient.fetchCsTechWorkspace(MainActivity.this, sess, sess.activeEntity, false, isEn);
+                final StaffModels.DualEntityExecutiveSnapshot execSnap =
+                        RelayApiClient.fetchDualEntityExecutiveSnapshot(MainActivity.this, sess, forceRefresh, isEn);
+                final StaffModels.CsTechWorkspaceSnapshot csSnap = needCs
+                        ? RelayApiClient.fetchCsTechWorkspace(MainActivity.this, sess, sess.activeEntity, forceRefresh, isEn)
+                        : null;
+                final StaffModels.AccountingWorkspaceSnapshot accSnap = needAcc
+                        ? RelayApiClient.fetchAccountingWorkspace(MainActivity.this, sess, sess.activeEntity, forceRefresh, isEn)
+                        : null;
+
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing()) {
                             return;
                         }
-                        if (snap.sessionRevoked) {
+                        if (execSnap.sessionRevoked
+                                || (csSnap != null && csSnap.sessionRevoked)
+                                || (accSnap != null && accSnap.sessionRevoked)) {
+                            String reason = execSnap.sessionRevoked ? execSnap.message
+                                    : ((csSnap != null && csSnap.sessionRevoked) ? csSnap.message
+                                    : (accSnap != null ? accSnap.message : ""));
                             SecureSessionStore.clearSessionAndPin(MainActivity.this);
-                            redirectToAuth(false, snap.message);
+                            redirectToAuth(false, reason);
                             return;
                         }
-                        if (snap.ok) {
-                            rebuildWorkspaceUi();
+                        rebuildWorkspaceUi();
+                        if (forceRefresh) {
+                            Toast.makeText(MainActivity.this,
+                                    isEn ? "Synced To-Do Inbox & Workspace figures."
+                                            : "Đã đồng bộ Hộp việc hôm nay & số liệu bàn làm việc.",
+                                    Toast.LENGTH_SHORT).show();
                         }
                     }
                 });
             }
         });
+    }
+
+    private void openManagerApprovalAtTab(int initialTab) {
+        openManagerApprovalWithFocus(initialTab, "");
+    }
+
+    private void openManagerApprovalWithFocus(int initialTab, String focusRequestId) {
+        Intent i = new Intent(this, ManagerApprovalActivity.class);
+        i.putExtra(ManagerApprovalActivity.EXTRA_INITIAL_TAB, initialTab);
+        if (focusRequestId != null && !focusRequestId.isEmpty()) {
+            i.putExtra(ManagerApprovalActivity.EXTRA_FOCUS_REQUEST_ID, focusRequestId);
+        }
+        startActivity(i);
+    }
+
+    private void openPortalWebView(int initialMode) {
+        Intent i = new Intent(this, PortalWebViewActivity.class);
+        i.putExtra(PortalWebViewActivity.EXTRA_INITIAL_MODE, initialMode);
+        startActivity(i);
+    }
+
+    private void openAccountingDeskAtTab(int initialTab) {
+        openAccountingDeskWithFocus(initialTab, "");
+    }
+
+    private void openAccountingDeskWithFocus(int initialTab, String focusRecordId) {
+        Intent i = new Intent(this, AccountingDeskActivity.class);
+        i.putExtra(AccountingDeskActivity.EXTRA_INITIAL_TAB, initialTab);
+        if (focusRecordId != null && !focusRecordId.isEmpty()) {
+            i.putExtra(AccountingDeskActivity.EXTRA_FOCUS_RECORD_ID, focusRecordId);
+        }
+        startActivity(i);
+    }
+
+    private void openCsTechLookupWithFocus(int initialTab, String focusRecordId) {
+        Intent i = new Intent(this, CsTechLookupActivity.class);
+        i.putExtra(CsTechLookupActivity.EXTRA_INITIAL_TAB, initialTab);
+        if (focusRecordId != null && !focusRecordId.isEmpty()) {
+            i.putExtra(CsTechLookupActivity.EXTRA_FOCUS_RECORD_ID, focusRecordId);
+        }
+        startActivity(i);
+    }
+
+    private void routeTodoInboxAction(
+            SecureSessionStore.StaffSession sess,
+            StaffModels.TodoInboxItem item,
+            boolean isEn) {
+        if (item == null || sess == null) {
+            return;
+        }
+        if (!"BOTH".equalsIgnoreCase(item.entityCode)
+                && !item.entityCode.equalsIgnoreCase(sess.activeEntity)
+                && sess.canAccessEntity(item.entityCode)) {
+            SecureSessionStore.updateActiveEntity(this, item.entityCode);
+            Toast.makeText(this,
+                    isEn ? ("Switched workspace to " + LegalInfo.getEntityShortName(item.entityCode))
+                            : ("Đã chuyển sang pháp nhân " + LegalInfo.getEntityShortName(item.entityCode)),
+                    Toast.LENGTH_SHORT).show();
+        }
+        String t = item.actionTarget;
+        String ref = item.referenceId;
+
+        if (StaffModels.TODO_TARGET_ACC_UNMATCHED_BANK.equals(t)) {
+            openAccountingDeskWithFocus(AccountingDeskActivity.TAB_BANK_UNMATCHED, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_ACC_EINVOICE_PUSH.equals(t)) {
+            openAccountingDeskWithFocus(AccountingDeskActivity.TAB_EINVOICE_DRAFTS, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_ACC_TAX_LEDGER.equals(t)) {
+            openAccountingDeskWithFocus(AccountingDeskActivity.TAB_TAX_LEDGER_KCT, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_ACC_RECEIVABLES.equals(t)) {
+            openAccountingDeskWithFocus(AccountingDeskActivity.TAB_RECEIVABLES_BBNT, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_DRIVE_MISSING_BBNT.equals(t)) {
+            Intent drv = new Intent(this, DriveVoucherActivity.class);
+            drv.putExtra(DriveVoucherActivity.EXTRA_INITIAL_MODE, DriveVoucherActivity.MODE_DRIVE_UPLOAD);
+            drv.putExtra(DriveVoucherActivity.EXTRA_PREFILL_VOUCHER_TYPE, StaffModels.VOUCHER_BBNT);
+            if (!item.customerHint.isEmpty()) {
+                drv.putExtra(DriveVoucherActivity.EXTRA_PREFILL_CUSTOMER, item.customerHint);
+            }
+            if (!ref.isEmpty()) {
+                drv.putExtra(DriveVoucherActivity.EXTRA_PREFILL_RELATED_CODE, ref);
+            }
+            startActivity(drv);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_MGR_ESCALATED_SIGN.equals(t)) {
+            openManagerApprovalWithFocus(ManagerApprovalActivity.TAB_ESCALATED, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_MGR_REPLACE_PC_SIGN.equals(t)) {
+            openManagerApprovalWithFocus(ManagerApprovalActivity.TAB_REPLACE_PC, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_MGR_OPEN_SIGN.equals(t)) {
+            openManagerApprovalWithFocus(ManagerApprovalActivity.TAB_OPEN_QUEUE, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_PORTAL_WORD_A4.equals(t)) {
+            openPortalWebView(PortalWebViewActivity.MODE_CONTRACT_A4_PREVIEW);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_CSTECH_ESCALATED.equals(t)) {
+            openCsTechLookupWithFocus(CsTechLookupActivity.TAB_ESCALATED, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_CSTECH_REPLACE_PC.equals(t)) {
+            openCsTechLookupWithFocus(CsTechLookupActivity.TAB_REPLACE_PC, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_CSTECH_TRIALS.equals(t)) {
+            openCsTechLookupWithFocus(CsTechLookupActivity.TAB_TRIALS, ref);
+            return;
+        }
+        if (StaffModels.TODO_TARGET_CSTECH_WARRANTIES.equals(t)) {
+            openCsTechLookupWithFocus(CsTechLookupActivity.TAB_WARRANTIES, ref);
+            return;
+        }
+        openCsTechLookupWithFocus(CsTechLookupActivity.TAB_OPEN_PENDING, ref);
     }
 
     // =========================================================================
@@ -272,6 +418,52 @@ public final class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(14), dp(14), dp(14), dp(26));
 
+        StaffModels.DualEntityExecutiveSnapshot execSnap = RelayApiClient.getCachedDualEntitySnapshot();
+        StaffModels.CsTechWorkspaceSnapshot csSnap = RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
+        StaffModels.AccountingWorkspaceSnapshot accSnap = RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
+        List<StaffModels.TodoInboxItem> todoItems = ExecutiveTodoHelper.buildRoleBasedTodoInbox(
+                sess, execSnap, csSnap, accSnap, isEn
+        );
+        String lastSyncHm = (execSnap != null && execSnap.ok) ? execSnap.fetchedAtHm
+                : ((accSnap != null && accSnap.ok) ? accSnap.fetchedAtHm
+                : ((csSnap != null && csSnap.ok) ? csSnap.fetchedAtHm : ""));
+
+        body.addView(ExecutiveTodoHelper.buildTodoInboxCardView(
+                this,
+                sess,
+                todoItems,
+                lastSyncHm,
+                sess.offlineDemoMode,
+                isEn,
+                new ExecutiveTodoHelper.TodoActionListener() {
+                    @Override
+                    public void onTodoItemClicked(StaffModels.TodoInboxItem item) {
+                        routeTodoInboxAction(sess, item, isEn);
+                    }
+
+                    @Override
+                    public void onRefreshInboxRequested() {
+                        warmUpAllRoleSnapshots(true);
+                    }
+                }
+        ), cardLayoutParams());
+
+        if (StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)
+                || StaffConfig.ROLE_ACCOUNTANT.equals(sess.role)) {
+            body.addView(ExecutiveTodoHelper.buildDualEntityExecutiveCardView(
+                    this,
+                    sess,
+                    execSnap,
+                    isEn,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            openAccountingDeskAtTab(AccountingDeskActivity.TAB_BANK_ALL);
+                        }
+                    }
+            ), cardLayoutParams());
+        }
+
         body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());
         body.addView(buildOtaUpdateCenterCard(sess, isEn), cardLayoutParams());
 
@@ -285,6 +477,7 @@ public final class MainActivity extends Activity {
             body.addView(buildAccountingWorkspaceCard(sess, isEn), cardLayoutParams());
         }
 
+        body.addView(buildPortalAndWordA4Card(sess, isEn), cardLayoutParams());
         body.addView(buildSessionSecurityFooterCard(sess, isEn), cardLayoutParams());
 
         root.addView(body);
@@ -443,6 +636,7 @@ public final class MainActivity extends Activity {
                 }
                 SecureSessionStore.updateActiveEntity(MainActivity.this, LegalInfo.ENTITY_CODE_AN_NGUYEN);
                 rebuildWorkspaceUi();
+                warmUpAllRoleSnapshots(false);
             }
         });
 
@@ -458,6 +652,7 @@ public final class MainActivity extends Activity {
                 }
                 SecureSessionStore.updateActiveEntity(MainActivity.this, LegalInfo.ENTITY_CODE_NAM_THANH);
                 rebuildWorkspaceUi();
+                warmUpAllRoleSnapshots(false);
             }
         });
 
@@ -1053,31 +1248,124 @@ public final class MainActivity extends Activity {
                 ? "👔 Executive & Remote Signing Desk (Manager / Director)"
                 : "👔 Bàn Điều hành & Ký duyệt từ xa (Quản lý / Giám đốc)"));
 
-        card.addView(createModuleTile(
-                isEn ? "📥 Pending To-Do Approval Inbox" : "📥 Hộp việc chờ phê duyệt (To-Do Inbox)",
-                isEn ? "Review escalated license, warranty PC swap & urgent billing requests from staff."
-                        : "Tổng hợp hồ sơ đề nghị cấp phép, đổi máy bảo hành và nghiệp vụ gấp nhân viên trình lên.",
-                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
-                isEn
-        ));
+        StaffModels.CsTechWorkspaceSnapshot mgrSnap = RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
+        StaffModels.AccountingWorkspaceSnapshot accSnap = RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
+        final int escalatedCnt = (mgrSnap != null && mgrSnap.ok) ? mgrSnap.escalatedManagerCount : 0;
+        final int openSignCnt = (mgrSnap != null && mgrSnap.ok) ? mgrSnap.getTotalOpenQueueCount() : 0;
+        final int swapCnt = (mgrSnap != null && mgrSnap.ok) ? mgrSnap.replacePcCount : 0;
+        final int revCnt = (accSnap != null && accSnap.ok) ? accSnap.revokedKeys.size() : 0;
 
-        card.addView(createModuleTile(
-                isEn ? "📊 Dual-Entity Cashflow & Receivables (An Nguyen + Nam Thanh)"
-                        : "📊 Tổng quan Dòng tiền & Công nợ 2 Pháp nhân (An Nguyên + Nam Thanh)",
-                isEn ? "Consolidated daily ACB / MB Bank inflow & KCT invoice summary across both entities."
-                        : "Theo dõi nhanh doanh thu báo Có ACB / MB Bank và đối soát liên công ty ngay tại nhà.",
-                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
-                isEn
-        ));
+        String inboxBadge = escalatedCnt > 0
+                ? (isEn ? ("ESCALATED · " + escalatedCnt) : ("TRÌNH DUYỆT · " + escalatedCnt))
+                : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY");
 
-        card.addView(createModuleTile(
+        View tileMgrInbox = createModuleTile(
+                isEn ? "📥 Escalated Staff Tickets & Price Approvals"
+                        : "📥 Hồ sơ Nhân viên Trình duyệt & Xin giá [GIA_HD:...]",
+                isEn ? "Review staff escalation notes and sign ANM4 immediately with Manager PIN."
+                        : "Xem ghi chú vướng mắc nhân viên trình lên và nhập Mã PIN Ký số ANM4 phê duyệt ngay.",
+                inboxBadge,
+                isEn
+        );
+        tileMgrInbox.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openManagerApprovalAtTab(ManagerApprovalActivity.TAB_ESCALATED);
+            }
+        });
+        card.addView(tileMgrInbox);
+
+        View tileSignAnm4 = createModuleTile(
                 isEn ? "✍️ 1-Tap ANM4 Remote Signing (Issue / Replace PC / Revoke)"
                         : "✍️ Ký duyệt 1 chạm Cấp License ANM4 / Đổi PC / Thu hồi Key",
-                isEn ? "Authorize RSA-2048 ANM4 licenses remotely using Manager Signing PIN."
-                        : "Nhập Mã PIN Ký số ANM4 trên điện thoại để phê duyệt cấp phép từ xa ngoài giờ hành chính.",
-                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn ? "Zero-storage PIN unlocks SEALED_ANM4_KEYBUNDLE remotely to issue or revoke keys."
+                        : "Nhập PIN ký số 0 lưu trữ mở phong bì ANMSEAL1 để cấp phép, đổi PC 0 đ hoặc khóa Key.",
+                openSignCnt > 0
+                        ? (isEn ? ("OPEN · " + openSignCnt) : ("CHỜ KÝ · " + openSignCnt))
+                        : (isEn ? "OFFICIAL · v1.3.0" : "KÝ DUYỆT"),
                 isEn
-        ));
+        );
+        tileSignAnm4.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openManagerApprovalAtTab(ManagerApprovalActivity.TAB_OPEN_QUEUE);
+            }
+        });
+        card.addView(tileSignAnm4);
+
+        LinearLayout mgrSubRow = new LinearLayout(this);
+        mgrSubRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpMs = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpMs.topMargin = dp(8);
+        mgrSubRow.setLayoutParams(lpMs);
+
+        Button btnSwapDesk = createSecondaryActionBtn(
+                isEn ? ("🔄 PC Swaps (" + swapCnt + ")") : ("🔄 Đổi PC BH (" + swapCnt + ")")
+        );
+        btnSwapDesk.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openManagerApprovalAtTab(ManagerApprovalActivity.TAB_REPLACE_PC);
+            }
+        });
+
+        Button btnRevokeDesk = createSecondaryActionBtn(
+                isEn ? ("🚫 Revoked Keys (" + revCnt + ")") : ("🚫 Sổ Thu hồi (" + revCnt + ")")
+        );
+        btnRevokeDesk.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openManagerApprovalAtTab(ManagerApprovalActivity.TAB_REVOKED_KEYS);
+            }
+        });
+
+        LinearLayout.LayoutParams lpML = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lpML.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpMR = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        mgrSubRow.addView(btnSwapDesk, lpML);
+        mgrSubRow.addView(btnRevokeDesk, lpMR);
+        card.addView(mgrSubRow);
+
+        return card;
+    }
+
+    private View buildPortalAndWordA4Card(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+        card.addView(createSectionTitle(isEn
+                ? "🌐 Extended Web Portal & Word A4 Contract Preview"
+                : "🌐 Cổng Web Bảo mật & Xem Bản trộn Hợp đồng Word A4"));
+
+        View tileA4 = createModuleTile(
+                isEn ? "📄 Word A4 Contract Merge Preview & Save A4 PDF"
+                        : "📄 Xem trước Bản trộn Hợp đồng Word A4 & Xuất PDF",
+                isEn ? "Inspect KCT software contract A4 layout for An Nguyen / Nam Thanh and export PDF."
+                        : "Xem trang giấy Hợp đồng A4 chuẩn pháp nhân An Nguyên / Nam Thanh (thuế KCT) và lưu PDF.",
+                isEn ? "OFFICIAL · v1.3.0" : "XEM A4",
+                isEn
+        );
+        tileA4.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPortalWebView(PortalWebViewActivity.MODE_CONTRACT_A4_PREVIEW);
+            }
+        });
+        card.addView(tileA4);
+
+        Button btnOpenFullPortal = createSecondaryActionBtn(isEn
+                ? "🌐 Open Pre-Authenticated HTTPS Web Portal (AdminPortal)"
+                : "🌐 Mở Giao diện Cổng Web Đầy đủ (HTTPS Đăng nhập sẵn)");
+        LinearLayout.LayoutParams lpP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lpP.topMargin = dp(8);
+        btnOpenFullPortal.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPortalWebView(PortalWebViewActivity.MODE_LIVE_WEB_PORTAL);
+            }
+        });
+        card.addView(btnOpenFullPortal, lpP);
+
         return card;
     }
 
@@ -1093,21 +1381,50 @@ public final class MainActivity extends Activity {
         startActivity(i);
     }
 
+    private void openCsTechNewProposalDirectly() {
+        Intent i = new Intent(this, CsTechLookupActivity.class);
+        i.putExtra(CsTechLookupActivity.EXTRA_INITIAL_TAB, CsTechLookupActivity.TAB_ALL_QUEUE);
+        i.putExtra(CsTechLookupActivity.EXTRA_AUTO_OPEN_NEW_PROPOSAL, true);
+        startActivity(i);
+    }
+
     private View buildCsTechWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
         LinearLayout card = createCardContainer();
-        card.addView(createSectionTitle(isEn
-                ? "🛠️ Sales, Customer Support & Technical Desk"
-                : "🛠️ Phân khu Kinh doanh · CSKH · Kỹ thuật tại nhà"));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvTitle = createSectionTitle(isEn
+                ? "🛠️ Sales, Support & Technical Desk"
+                : "🛠️ Phân khu Kinh doanh · CSKH · Kỹ thuật");
+        titleRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnSyncDesk = createSecondaryActionBtn(isEn ? "🔄 Sync" : "🔄 Làm mới");
+        btnSyncDesk.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        btnSyncDesk.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                warmUpAllRoleSnapshots(true);
+            }
+        });
+        titleRow.addView(btnSyncDesk, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+        card.addView(titleRow);
 
         StaffModels.CsTechWorkspaceSnapshot snap = RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
         int openQ = (snap != null && snap.ok) ? snap.getTotalOpenQueueCount() : 0;
+        int waitAct = (snap != null && snap.ok) ? (snap.pendingQueueCount + snap.waitingPaymentCount) : 0;
+        int escCnt = (snap != null && snap.ok) ? snap.escalatedManagerCount : 0;
+        int swapCnt = (snap != null && snap.ok) ? snap.replacePcCount : 0;
+        int expTrials = (snap != null && snap.ok) ? snap.expiringTrialsCount : 0;
         int remSeats = (snap != null && snap.ok) ? snap.totalRemainingBatchSeats : 0;
         int warCnt = (snap != null && snap.ok) ? snap.warrantiesCount : 0;
 
         if (snap != null && snap.ok) {
             TextView tvSnap = new TextView(this);
             tvSnap.setTextColor(COLOR_TEXT_DARK);
-            tvSnap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+            tvSnap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
             tvSnap.setBackground(roundedBox(Color.parseColor("#EDF7F9"), 9, Color.parseColor("#B4DCE6"), 1));
             tvSnap.setPadding(dp(11), dp(8), dp(11), dp(8));
             LinearLayout.LayoutParams lpSnap = new LinearLayout.LayoutParams(
@@ -1118,13 +1435,78 @@ public final class MainActivity extends Activity {
                     ? (isEn ? "[Test Data]" : "[Dữ liệu Kiểm thử]")
                     : (isEn ? "[Live Sheets]" : "[Trực tuyến]");
             tvSnap.setText((isEn
-                    ? "📡 Active " + srcTag + " · Open Queue: " + openQ
-                      + " | Remaining Batch Seats: " + remSeats
-                      + " | Serial Warranties: " + warCnt
-                    : "📡 Đã đồng bộ " + srcTag + " · Hồ sơ mở: " + openQ
+                    ? "📡 " + srcTag + " (" + snap.fetchedAtHm + ") · Open Queue: " + openQ
+                      + " | Batch Seats Left: " + remSeats
+                      + " | Expiring Trials: " + expTrials
+                    : "📡 " + srcTag + " (" + snap.fetchedAtHm + ") · Hồ sơ mở: " + openQ
                       + " | Suất Lô còn: " + remSeats
-                      + " | Máy BH Serial: " + warCnt));
+                      + " | Dùng thử sắp hết: " + expTrials));
             card.addView(tvSnap);
+
+            // 4 Quick-Action KPI Buttons (1-Tap Jump)
+            LinearLayout kpiRow = new LinearLayout(this);
+            kpiRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lpKpiRow = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpKpiRow.topMargin = dp(7);
+            kpiRow.setLayoutParams(lpKpiRow);
+
+            Button bPending = createKpiMiniBtn(
+                    isEn ? ("⏳ Open (" + waitAct + ")") : ("⏳ Chờ (" + waitAct + ")"),
+                    waitAct > 0 ? Color.parseColor("#FEF0C7") : Color.parseColor("#F3F7F9"),
+                    waitAct > 0 ? COLOR_WARN : COLOR_TEXT_DARK
+            );
+            bPending.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openCsTechLookupAtTab(CsTechLookupActivity.TAB_OPEN_PENDING);
+                }
+            });
+
+            Button bEsc = createKpiMiniBtn(
+                    isEn ? ("📨 Mgr (" + escCnt + ")") : ("📨 Trình (" + escCnt + ")"),
+                    escCnt > 0 ? Color.parseColor("#F4F3FF") : Color.parseColor("#F3F7F9"),
+                    escCnt > 0 ? Color.parseColor("#5925DC") : COLOR_TEXT_DARK
+            );
+            bEsc.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openCsTechLookupAtTab(CsTechLookupActivity.TAB_ESCALATED);
+                }
+            });
+
+            Button bSwap = createKpiMiniBtn(
+                    isEn ? ("🔄 PC (" + swapCnt + ")") : ("🔄 Đổi PC (" + swapCnt + ")"),
+                    Color.parseColor("#F3F7F9"),
+                    COLOR_TEXT_DARK
+            );
+            bSwap.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openCsTechLookupAtTab(CsTechLookupActivity.TAB_REPLACE_PC);
+                }
+            });
+
+            Button bNewTicket = createKpiMiniBtn(
+                    isEn ? "➕ New" : "➕ Phiếu mới",
+                    Color.parseColor("#E6F4F7"),
+                    COLOR_TEAL
+            );
+            bNewTicket.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openCsTechNewProposalDirectly();
+                }
+            });
+
+            LinearLayout.LayoutParams lpK = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            lpK.rightMargin = dp(5);
+            LinearLayout.LayoutParams lpKLast = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            kpiRow.addView(bPending, lpK);
+            kpiRow.addView(bEsc, lpK);
+            kpiRow.addView(bSwap, lpK);
+            kpiRow.addView(bNewTicket, lpKLast);
+            card.addView(kpiRow);
         }
 
         View tileQueue = createModuleTile(
@@ -1271,27 +1653,123 @@ public final class MainActivity extends Activity {
 
     private View buildAccountingWorkspaceCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
         LinearLayout card = createCardContainer();
-        card.addView(createSectionTitle(isEn
-                ? "🧾 Accounting, Bank Reconciliation & KCT E-Invoice Desk"
-                : "🧾 Phân khu Kế toán · Đối soát Ngân hàng & Hóa đơn KCT"));
 
-        card.addView(createModuleTile(
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvHead = createSectionTitle(isEn
+                ? "🧾 Accounting, Bank & KCT E-Invoice Desk"
+                : "🧾 Phân khu Kế toán · Ngân hàng & Hóa đơn KCT");
+        headRow.addView(tvHead, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnSyncAcc = createSecondaryActionBtn(isEn ? "🔄 Sync" : "🔄 Làm mới");
+        btnSyncAcc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        btnSyncAcc.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                warmUpAllRoleSnapshots(true);
+            }
+        });
+        headRow.addView(btnSyncAcc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+        card.addView(headRow);
+
+        StaffModels.AccountingWorkspaceSnapshot acc = RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
+        int unmCnt = (acc != null && acc.ok) ? acc.unmatchedBankCount : 0;
+        int pendEinv = (acc != null && acc.ok) ? acc.pendingEinvoiceCount : 0;
+        int noBbnt = (acc != null && acc.ok) ? acc.missingBbntCount : 0;
+
+        if (acc != null && acc.ok) {
+            TextView tvAccSnap = new TextView(this);
+            tvAccSnap.setTextColor(COLOR_TEXT_DARK);
+            tvAccSnap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
+            tvAccSnap.setBackground(roundedBox(Color.parseColor("#EDF7F9"), 9, Color.parseColor("#B4DCE6"), 1));
+            tvAccSnap.setPadding(dp(11), dp(8), dp(11), dp(8));
+            LinearLayout.LayoutParams lpAs = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpAs.topMargin = dp(8);
+            tvAccSnap.setLayoutParams(lpAs);
+            tvAccSnap.setText((isEn
+                    ? "📡 Unmatched Bank: " + unmCnt
+                    + " | Pending KCT Drafts: " + pendEinv
+                    + " | KCT Revenue: " + StaffModels.formatCompactVnd(acc.totalKctRevenueVnd, true)
+                    : "📡 Báo Có chưa khớp: " + unmCnt
+                    + " | HĐ nháp chờ đẩy: " + pendEinv
+                    + " | Doanh thu KCT: " + StaffModels.formatCompactVnd(acc.totalKctRevenueVnd, false)));
+            card.addView(tvAccSnap);
+        }
+
+        View tileBank = createModuleTile(
                 isEn ? "🏦 Real-Time ACB / MB Bank Credit Feed & Manual Match"
                         : "🏦 Sổ Báo Có ACB / MB Bank Thời gian thực & Khớp lệnh Thủ công",
-                isEn ? "Monitor incoming transfers and reconcile VietQR payments with missing syntax from home."
-                        : "Xem giao dịch báo Có mới và xử lý khớp lệnh các ca khách chuyển khoản sai cú pháp VietQR.",
-                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+                isEn ? "Monitor incoming transfers (359061018 / 363155969) and reconcile missing-syntax VietQR."
+                        : "Giám sát báo Có (359061018 / 363155969) và khớp lệnh thủ công các ca thiếu mã ANM-...",
+                unmCnt > 0
+                        ? (isEn ? ("UNMATCHED · " + unmCnt) : ("CHỜ KHỚP · " + unmCnt))
+                        : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY"),
                 isEn
-        ));
+        );
+        tileBank.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAccountingDeskAtTab(unmCnt > 0
+                        ? AccountingDeskActivity.TAB_BANK_UNMATCHED
+                        : AccountingDeskActivity.TAB_BANK_ALL);
+            }
+        });
+        card.addView(tileBank);
 
-        card.addView(createModuleTile(
-                isEn ? "📒 Tax_Ledger_KCT Audit & Push Draft to einvoice.com.vn"
-                        : "📒 Đối chiếu Sổ Tax_Ledger_KCT & Đẩy Hóa đơn nháp einvoice.com.vn",
-                isEn ? "Verify non-VAT software license entries (KCT) and push draft e-invoices remotely."
-                        : "Kiểm tra sổ doanh thu phần mềm Không chịu thuế GTGT (KCT) và phát hành hóa đơn nháp từ điện thoại.",
-                isEn ? "Stage 3 · v1.2.0" : "GĐ 3 · v1.2.0",
+        View tileEinv = createModuleTile(
+                isEn ? "☁️ Push 50-Col KCT Drafts to einvoice.com.vn & Tax_Ledger_KCT"
+                        : "☁️ Đẩy Hóa đơn Nháp 50 cột KCT lên einvoice.com.vn & Sổ Thuế",
+                isEn ? "Verify Modulo-11 Buyer Tax ID / DVQHNS and push non-VAT software drafts remotely."
+                        : "Kiểm tra MST / ĐVQHNS người mua và bấm đẩy ngầm hóa đơn phần mềm KCT lên web Thái Sơn.",
+                pendEinv > 0
+                        ? (isEn ? ("PENDING · " + pendEinv) : ("CHỜ ĐẨY · " + pendEinv))
+                        : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY"),
                 isEn
-        ));
+        );
+        tileEinv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAccountingDeskAtTab(AccountingDeskActivity.TAB_EINVOICE_DRAFTS);
+            }
+        });
+        card.addView(tileEinv);
+
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpSub = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpSub.topMargin = dp(8);
+        subRow.setLayoutParams(lpSub);
+
+        Button btnOpenKctLedger = createSecondaryActionBtn(
+                isEn ? "📒 Tax_Ledger_KCT" : "📒 Sổ Thuế KCT"
+        );
+        btnOpenKctLedger.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAccountingDeskAtTab(AccountingDeskActivity.TAB_TAX_LEDGER_KCT);
+            }
+        });
+
+        Button btnOpenRec = createSecondaryActionBtn(
+                isEn ? ("📑 Receivables (" + noBbnt + " BBNT)") : ("📑 Công nợ & BBNT (" + noBbnt + ")")
+        );
+        btnOpenRec.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAccountingDeskAtTab(AccountingDeskActivity.TAB_RECEIVABLES_BBNT);
+            }
+        });
+
+        LinearLayout.LayoutParams lpSL = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lpSL.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpSR = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        subRow.addView(btnOpenKctLedger, lpSL);
+        subRow.addView(btnOpenRec, lpSR);
+        card.addView(subRow);
 
         Button btnCopyPayGuide = createSecondaryActionBtn(isEn
                 ? "💳 Copy Payment Transfer Instruction (" + LegalInfo.getEntityShortName(sess.activeEntity) + ")"
@@ -1575,6 +2053,18 @@ public final class MainActivity extends Activity {
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setPadding(dp(12), dp(4), dp(12), dp(4));
         b.setBackground(roundedBox(bgColor, 10, bgColor, 0));
+        return b;
+    }
+
+    private Button createKpiMiniBtn(String label, int bgColor, int fgColor) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(fgColor);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setPadding(dp(4), dp(2), dp(4), dp(2));
+        b.setBackground(roundedBox(bgColor, 8, Color.parseColor("#CBD9E0"), 1));
         return b;
     }
 

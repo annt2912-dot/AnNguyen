@@ -85,7 +85,7 @@ public final class LegalInfo {
                     + "Representative: " + AN_LEGAL_REP_EN + "\n"
                     + "Support & IT: " + AN_HOTLINE + " | " + AN_EMAIL_INFO + "\n\n"
                     + "SECURITY & BANKING-SAFE ARCHITECTURE:\n"
-                    + "• Uses zero Accessibility or Screen-Overlay permissions for smooth coexistence with personal Mobile Banking apps.\n"
+                    + "• Uses zero Accessibility, Screen-Overlay, Camera, or Storage permissions for smooth coexistence with personal Mobile Banking apps.\n• Voucher photos (BBNT / Serial) are captured via scoped system Intent, compressed on RAM, and routed straight into Entity -> Year -> Customer on Google Drive.\n"
                     + "• Session tokens are encrypted inside hardware-backed AndroidKeyStore (AES-256-GCM) and gated by Biometric / 6-digit PIN.\n"
                     + "• OTA updates are isolated on channel Staff_Apk_Releases and verified with SHA-256 + RSA-2048 (ANMAPK1) before installation.";
         }
@@ -98,7 +98,7 @@ public final class LegalInfo {
                 + "Đại diện pháp luật: " + AN_LEGAL_REP_VI + "\n"
                 + "Hotline / Email: " + AN_HOTLINE + " | " + AN_EMAIL_INFO + "\n\n"
                 + "TIÊU CHUẨN BẢO MẬT & TƯƠNG THÍCH ĐIỆN THOẠI CÁ NHÂN:\n"
-                + "• Không sử dụng quyền Trợ năng (Accessibility) và không vẽ đè màn hình (Overlay), thân thiện khi cài chung với ứng dụng Ngân hàng.\n"
+                + "• Không sử dụng quyền Trợ năng (Accessibility), Vẽ đè màn hình (Overlay), Camera hay Đọc bộ nhớ, thân thiện khi cài chung với ứng dụng Ngân hàng.\n• Ảnh chụp BBNT / Tem Serial gọi qua Intent hệ thống có kiểm soát, tự nén JPEG trên RAM và đẩy thẳng vào cây thư mục Công ty -> Năm -> Khách hàng trên Google Drive.\n"
                 + "• Mã phiên làm việc được mã hóa bằng khóa phần cứng AndroidKeyStore (AES-256-GCM) kết hợp mở khóa Vân tay / Khuôn mặt hoặc PIN 6 số.\n"
                 + "• Kênh cập nhật OTA riêng biệt (Staff_Apk_Releases) kiểm định SHA-256 và chữ ký số RSA-2048 (ANMAPK1) trước khi cài đè.";
     }

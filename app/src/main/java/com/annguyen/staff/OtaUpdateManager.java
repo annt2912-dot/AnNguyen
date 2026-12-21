@@ -524,8 +524,8 @@ public final class OtaUpdateManager {
                         false,
                         true,
                         "STAGE4_CHANNEL_PENDING",
-                        isEn ? "Running latest v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Relay reachable; Staff_Apk_Releases table activates in Stage 4."
-                                : "Đang ở bản mới nhất v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Kết nối Relay thông suốt (bảng Staff_Apk_Releases sẽ kích hoạt ở Giai đoạn 4).",
+                        isEn ? "Running latest v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Relay reachable (syncing channel Staff_Apk_Releases)."
+                                : "Đang ở bản mới nhất v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + "). Kết nối Relay thông suốt (kênh Staff_Apk_Releases chưa có bản phát hành mới hơn).",
                         null
                 );
             }
