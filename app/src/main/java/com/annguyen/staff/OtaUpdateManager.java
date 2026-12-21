@@ -1147,7 +1147,7 @@ public final class OtaUpdateManager {
         CooldownStatus cd = getCooldownStatus(ctx);
         String sampleCanonical = StaffConfig.buildCanonicalOtaSigningPayload(
                 StaffConfig.APP_VERSION_CODE + 1,
-                "1.2.0",
+                StaffConfig.APP_SEMVER,
                 "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
                 215040L
         );
@@ -1156,7 +1156,7 @@ public final class OtaUpdateManager {
             return "OTA CHANNEL DIAGNOSTICS (" + StaffConfig.OTA_RELEASE_CHANNEL + ")\n"
                     + "• Package ID: " + StaffConfig.APP_PACKAGE_ID + "\n"
                     + "• Installed Version: v" + StaffConfig.APP_SEMVER + " (versionCode " + StaffConfig.APP_VERSION_CODE + ")\n"
-                    + "• Relay Endpoint: " + (StaffConfig.isUsingCustomRelayEndpoint(ctx) ? "Custom HTTPS" : "Embedded XOR An Nguyen WebScript") + "\n"
+                    + "• Relay Endpoint: " + "Embedded XOR An Nguyen WebScript (Locked Default)" + "\n"
                     + "• RSA-2048 Verifier: " + (rsaReady ? "✓ " : "✗ ") + rsaStatus + "\n"
                     + "• Install Permission: " + (installPerm ? "✓ Allowed" : "⚠ Needs 1-time toggle in Settings") + "\n"
                     + "• Manual Check Quota Today: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay
@@ -1166,7 +1166,7 @@ public final class OtaUpdateManager {
         return "CHẨN ĐOÁN KÊNH CẬP NHẬT OTA (" + StaffConfig.OTA_RELEASE_CHANNEL + ")\n"
                 + "• Mã gói ứng dụng: " + StaffConfig.APP_PACKAGE_ID + "\n"
                 + "• Phiên bản hiện tại: v" + StaffConfig.APP_SEMVER + " (versionCode " + StaffConfig.APP_VERSION_CODE + ")\n"
-                + "• Máy chủ Relay: " + (StaffConfig.isUsingCustomRelayEndpoint(ctx) ? "URL HTTPS tùy chỉnh" : "Cổng WebScript An Nguyên nhúng XOR") + "\n"
+                + "• Máy chủ Relay: " + "Cổng WebScript An Nguyên mặc định (nhúng XOR cố định)" + "\n"
                 + "• Khóa xác thực RSA-2048: " + (rsaReady ? "✓ " : "✗ ") + rsaStatus + "\n"
                 + "• Quyền cài đặt gói nội bộ: " + (installPerm ? "✓ Đã cấp phép" : "⚠ Cần gạt bật 1 lần khi cài bản mới") + "\n"
                 + "• Lượt bấm kiểm tra hôm nay: " + cd.manualChecksUsedToday + "/" + cd.maxManualChecksPerDay

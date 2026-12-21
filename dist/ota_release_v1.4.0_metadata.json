@@ -1,0 +1,14 @@
+{
+  "channel": "Staff_Apk_Releases",
+  "packageId": "com.annguyen.staff",
+  "versionCode": 6,
+  "semVer": "1.4.0",
+  "fileName": "AnNguyen_Staff_v1.4.0_Official.apk",
+  "fileSizeBytes": 329137,
+  "sha256HexUpper": "E87BE56E75900E5BBCAEF39CBE8E1CAD100A32EEBA30690F2CB76C4D633F32FA",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|6|1.4.0|E87BE56E75900E5BBCAEF39CBE8E1CAD100A32EEBA30690F2CB76C4D633F32FA|329137",
+  "builtAtUtc": "2026-12-21 11:08:32 UTC",
+  "isMandatory": false,
+  "notesVi": "• Bản chính thức v1.4.0_Official (Build 6): Đồng bộ 8 chỉ số KPI, đối soát 4 trạng thái ACB 359061018 & Dùng thử 03 giờ với AdminPortal / WinApp\n• Bàn phím PIN 6 số chống nhìn trộm (ẩn số thành ● tức thì 0ms) & lưu PIN riêng theo từng User (đăng xuất không mất PIN, có nút Đổi PIN 6 số)\n• Khóa cố định thông tin Cổng Relay & khóa RSA-2048 mặc định",
+  "notesEn": "• Official Production Release v1.4.0_Official (Build 6): Full 8-KPI dashboard, 4-state ACB bank reconciliation & 03-hour hardware trial sync with AdminPortal\n• Anti-spy 6-digit PIN keypad (0ms solid dot ● masking) & per-user PIN persistence across sign-outs + Change PIN button\n• Permanently locked to embedded An Nguyen XOR Relay & RSA-2048 defaults"
+}

@@ -1471,8 +1471,8 @@ public final class ManagerApprovalActivity extends Activity {
     private EditText createDialogInput(String hint, int inputType, boolean multiLine) {
         EditText et = new EditText(this);
         et.setHint(hint);
-        et.setInputType(inputType);
         et.setSingleLine(!multiLine);
+        et.setInputType(inputType);
         if (multiLine) {
             et.setMinLines(2);
             et.setMaxLines(3);

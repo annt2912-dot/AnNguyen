@@ -36,7 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 4 Official - v1.3.0 Build 4):
+ * Ban lam viec Di dong Nhan vien An Nguyen (Giai doan 4 Official - v1.4.0 Build 6):
  * - Song ngu Viet / Anh, toi uu thao tac 1 tay tren man hinh doc.
  * - Thanh chuyen doi nhanh 2 phap nhan: An Nguyen (0317818605) <-> Nam Thanh (0318438162).
  * - Trung tam Cap nhat OTA (Staff_Apk_Releases): tu kiem tra ngam + nut bam thu cong chu ky cho
@@ -397,6 +397,7 @@ public final class MainActivity extends Activity {
     // Main Workspace Layout Builder
     // =========================================================================
     private void rebuildWorkspaceUi() {
+        StaffConfig.purgeLegacyCustomOverrides(this);
         final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
         if (sess == null) {
             redirectToAuth(false, null);
@@ -465,6 +466,7 @@ public final class MainActivity extends Activity {
         }
 
         body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());
+        body.addView(buildAdminPortalSyncedKpiCard(sess, isEn), cardLayoutParams());
         body.addView(buildOtaUpdateCenterCard(sess, isEn), cardLayoutParams());
 
         if (StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
@@ -529,17 +531,17 @@ public final class MainActivity extends Activity {
         });
         topRow.addView(btnLang);
 
-        Button btnOtaCfg = createHeaderActionBtn("⚙️ OTA");
-        LinearLayout.LayoutParams lpCfg = new LinearLayout.LayoutParams(
+        Button btnChangePin = createHeaderActionBtn(isEn ? "🔢 PIN" : "🔢 Đổi PIN");
+        LinearLayout.LayoutParams lpPin = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
-        lpCfg.leftMargin = dp(6);
-        btnOtaCfg.setOnClickListener(new View.OnClickListener() {
+        lpPin.leftMargin = dp(6);
+        btnChangePin.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showOtaServerAndKeyDialog(isEn);
+                openChangePinScreen();
             }
         });
-        topRow.addView(btnOtaCfg, lpCfg);
+        topRow.addView(btnChangePin, lpPin);
 
         Button btnLock = createHeaderActionBtn(isEn ? "🔒 Lock" : "🔒 Khóa");
         LinearLayout.LayoutParams lpLock = new LinearLayout.LayoutParams(
@@ -851,19 +853,8 @@ public final class MainActivity extends Activity {
             }
         });
 
-        Button btnServerCfg = createSecondaryActionBtn(isEn ? "⚙️ Server & RSA Key" : "⚙️ Máy chủ & Khóa RSA");
-        btnServerCfg.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showOtaServerAndKeyDialog(isEn);
-            }
-        });
-
-        LinearLayout.LayoutParams lpHalfLeft = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        lpHalfLeft.rightMargin = dp(6);
-        LinearLayout.LayoutParams lpHalfRight = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        subBtnRow.addView(btnDiag, lpHalfLeft);
-        subBtnRow.addView(btnServerCfg, lpHalfRight);
+        LinearLayout.LayoutParams lpFullDiag = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        subBtnRow.addView(btnDiag, lpFullDiag);
         card.addView(subBtnRow);
 
         return card;
@@ -1218,7 +1209,7 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
         Button btnEmergency = createSecondaryActionBtn(
-                isEn ? "⚙️ Server Settings / Sign Out" : "⚙️ Cấu hình Máy chủ / Đăng xuất"
+                isEn ? "🚪 Sign Out (Keep PIN)" : "🚪 Đăng xuất (Giữ Mã PIN)"
         );
         LinearLayout.LayoutParams lpEm = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
@@ -1226,7 +1217,9 @@ public final class MainActivity extends Activity {
         btnEmergency.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showOtaServerAndKeyDialog(isEn);
+                if (activeMandatoryDialog != null) { activeMandatoryDialog.dismiss(); }
+                SecureSessionStore.signOutKeepUserPin(MainActivity.this);
+                redirectToAuth(false, null);
             }
         });
         box.addView(btnEmergency, lpEm);
@@ -1257,7 +1250,7 @@ public final class MainActivity extends Activity {
 
         String inboxBadge = escalatedCnt > 0
                 ? (isEn ? ("ESCALATED · " + escalatedCnt) : ("TRÌNH DUYỆT · " + escalatedCnt))
-                : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY");
+                : (isEn ? "OFFICIAL · v1.4.0" : "MỞ NGAY");
 
         View tileMgrInbox = createModuleTile(
                 isEn ? "📥 Escalated Staff Tickets & Price Approvals"
@@ -1282,7 +1275,7 @@ public final class MainActivity extends Activity {
                         : "Nhập PIN ký số 0 lưu trữ mở phong bì ANMSEAL1 để cấp phép, đổi PC 0 đ hoặc khóa Key.",
                 openSignCnt > 0
                         ? (isEn ? ("OPEN · " + openSignCnt) : ("CHỜ KÝ · " + openSignCnt))
-                        : (isEn ? "OFFICIAL · v1.3.0" : "KÝ DUYỆT"),
+                        : (isEn ? "OFFICIAL · v1.4.0" : "KÝ DUYỆT"),
                 isEn
         );
         tileSignAnm4.setOnClickListener(new View.OnClickListener() {
@@ -1341,7 +1334,7 @@ public final class MainActivity extends Activity {
                         : "📄 Xem trước Bản trộn Hợp đồng Word A4 & Xuất PDF",
                 isEn ? "Inspect KCT software contract A4 layout for An Nguyen / Nam Thanh and export PDF."
                         : "Xem trang giấy Hợp đồng A4 chuẩn pháp nhân An Nguyên / Nam Thanh (thuế KCT) và lưu PDF.",
-                isEn ? "OFFICIAL · v1.3.0" : "XEM A4",
+                isEn ? "OFFICIAL · v1.4.0" : "XEM A4",
                 isEn
         );
         tileA4.setOnClickListener(new View.OnClickListener() {
@@ -1436,11 +1429,11 @@ public final class MainActivity extends Activity {
                     : (isEn ? "[Live Sheets]" : "[Trực tuyến]");
             tvSnap.setText((isEn
                     ? "📡 " + srcTag + " (" + snap.fetchedAtHm + ") · Open Queue: " + openQ
-                      + " | Batch Seats Left: " + remSeats
-                      + " | Expiring Trials: " + expTrials
+                      + " | Batch Seats: " + snap.batchSeatsSummary + " (" + remSeats + " left)"
+                      + " | 03h Trials: " + snap.trials.size()
                     : "📡 " + srcTag + " (" + snap.fetchedAtHm + ") · Hồ sơ mở: " + openQ
-                      + " | Suất Lô còn: " + remSeats
-                      + " | Dùng thử sắp hết: " + expTrials));
+                      + " | Suất Lô: " + snap.batchSeatsSummary + " (còn " + remSeats + ")"
+                      + " | Dùng thử 03h: " + snap.trials.size()));
             card.addView(tvSnap);
 
             // 4 Quick-Action KPI Buttons (1-Tap Jump)
@@ -1553,7 +1546,7 @@ public final class MainActivity extends Activity {
         quickSubRow.setLayoutParams(lpSubRow);
 
         Button btnOpenTrials = createSecondaryActionBtn(
-                isEn ? "⏳ 30-Day Trials" : "⏳ Sổ Dùng thử 30N"
+                isEn ? ("⏱️ 03h Trials (" + (snap != null && snap.ok ? snap.trials.size() : 0) + ")") : ("⏱️ Dùng thử 03h (" + (snap != null && snap.ok ? snap.trials.size() : 0) + ")")
         );
         btnOpenTrials.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1690,11 +1683,15 @@ public final class MainActivity extends Activity {
             lpAs.topMargin = dp(8);
             tvAccSnap.setLayoutParams(lpAs);
             tvAccSnap.setText((isEn
-                    ? "📡 Unmatched Bank: " + unmCnt
-                    + " | Pending KCT Drafts: " + pendEinv
+                    ? "🏦 ACB Auto 24/7: " + acc.autoActivatedBankCount
+                    + " | Wait PIN: " + acc.waitPinBankCount
+                    + " | Unmatched: " + unmCnt
+                    + "\n☁️ KCT Drafts: " + pendEinv
                     + " | KCT Revenue: " + StaffModels.formatCompactVnd(acc.totalKctRevenueVnd, true)
-                    : "📡 Báo Có chưa khớp: " + unmCnt
-                    + " | HĐ nháp chờ đẩy: " + pendEinv
+                    : "🏦 ACB Tự kích 24/7: " + acc.autoActivatedBankCount
+                    + " | Chờ PIN: " + acc.waitPinBankCount
+                    + " | Chưa khớp/Thiếu: " + unmCnt
+                    + "\n☁️ HĐ nháp KCT chờ đẩy: " + pendEinv
                     + " | Doanh thu KCT: " + StaffModels.formatCompactVnd(acc.totalKctRevenueVnd, false)));
             card.addView(tvAccSnap);
         }
@@ -1706,7 +1703,7 @@ public final class MainActivity extends Activity {
                         : "Giám sát báo Có (359061018 / 363155969) và khớp lệnh thủ công các ca thiếu mã ANM-...",
                 unmCnt > 0
                         ? (isEn ? ("UNMATCHED · " + unmCnt) : ("CHỜ KHỚP · " + unmCnt))
-                        : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY"),
+                        : (isEn ? "OFFICIAL · v1.4.0" : "MỞ NGAY"),
                 isEn
         );
         tileBank.setOnClickListener(new View.OnClickListener() {
@@ -1726,7 +1723,7 @@ public final class MainActivity extends Activity {
                         : "Kiểm tra MST / ĐVQHNS người mua và bấm đẩy ngầm hóa đơn phần mềm KCT lên web Thái Sơn.",
                 pendEinv > 0
                         ? (isEn ? ("PENDING · " + pendEinv) : ("CHỜ ĐẨY · " + pendEinv))
-                        : (isEn ? "OFFICIAL · v1.3.0" : "MỞ NGAY"),
+                        : (isEn ? "OFFICIAL · v1.4.0" : "MỞ NGAY"),
                 isEn
         );
         tileEinv.setOnClickListener(new View.OnClickListener() {
@@ -1857,27 +1854,202 @@ public final class MainActivity extends Activity {
     // =========================================================================
     // Card 5: Banking-Safe Security Info, Quick Lock & Sign Out
     // =========================================================================
+    private void openChangePinScreen() {
+        Intent i = new Intent(this, AuthActivity.class);
+        i.putExtra(AuthActivity.EXTRA_CHANGE_PIN, true);
+        startActivity(i);
+    }
+
+    private View buildAdminPortalSyncedKpiCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout card = createCardContainer();
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvTitle = createSectionTitle(isEn
+                ? "📊 AdminPortal & WinApp Live KPIs"
+                : "📊 Chỉ số Đồng bộ AdminPortal & WinApp");
+        topRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnSyncKpi = createSecondaryActionBtn(isEn ? "🔄 Sync" : "🔄 Đồng bộ");
+        btnSyncKpi.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        btnSyncKpi.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                warmUpAllRoleSnapshots(true);
+            }
+        });
+        topRow.addView(btnSyncKpi, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(31)));
+        card.addView(topRow);
+
+        StaffModels.CsTechWorkspaceSnapshot cs = RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
+        StaffModels.AccountingWorkspaceSnapshot acc = RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
+        StaffModels.DualEntityExecutiveSnapshot exec = RelayApiClient.getCachedDualEntitySnapshot();
+        StaffModels.EntityFinancialSummary ef = (exec != null && exec.ok) ? exec.getForEntity(sess.activeEntity) : null;
+
+        final boolean isMgr = StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role);
+        final boolean canAcc = isMgr || StaffConfig.ROLE_ACCOUNTANT.equals(sess.role);
+
+        int openCnt = (cs != null && cs.ok) ? cs.getTotalOpenQueueCount() : (ef != null ? ef.openLicenseQueueCount : 0);
+        int waitPayCnt = (cs != null && cs.ok) ? cs.waitingPaymentCount : 0;
+        int swapCnt = (cs != null && cs.ok) ? cs.replacePcCount : (ef != null ? ef.replacePcPendingCount : 0);
+        int approvedCnt = (cs != null && cs.ok) ? cs.approvedCount : 0;
+        int revokedCnt = (acc != null && acc.ok) ? acc.revokedKeys.size() : ((cs != null && cs.ok) ? cs.revokedCount : 0);
+        int trialsCnt = (cs != null && cs.ok) ? cs.trials.size() : 0;
+        String batchStr = (cs != null && cs.ok) ? cs.batchSeatsSummary : "0/0";
+        int acbAutoCnt = (acc != null && acc.ok) ? acc.autoActivatedBankCount : 0;
+
+        TextView tvSub = new TextView(this);
+        String hm = (cs != null && !cs.fetchedAtHm.isEmpty()) ? cs.fetchedAtHm : (acc != null ? acc.fetchedAtHm : "");
+        tvSub.setText((isEn ? "Entity: " : "Pháp nhân: ")
+                + LegalInfo.getEntityShortName(sess.activeEntity)
+                + (hm.isEmpty() ? "" : (" · " + hm)));
+        tvSub.setTextColor(COLOR_TEXT_MUTED);
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.3f);
+        tvSub.setPadding(0, dp(3), 0, dp(8));
+        card.addView(tvSub);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        Button k1 = createKpiMiniBtn(
+                isEn ? ("⏳ Open\n" + openCnt) : ("⏳ Chờ xử lý\n" + openCnt),
+                openCnt > 0 ? Color.parseColor("#FEF0C7") : Color.parseColor("#F4F8FA"),
+                openCnt > 0 ? COLOR_WARN : COLOR_TEXT_DARK
+        );
+        k1.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (isMgr) openManagerApprovalAtTab(ManagerApprovalActivity.TAB_OPEN_QUEUE);
+                else openCsTechLookupAtTab(CsTechLookupActivity.TAB_OPEN_PENDING);
+            }
+        });
+
+        Button k2 = createKpiMiniBtn(
+                isEn ? ("💳 VietQR\n" + waitPayCnt) : ("💳 Chờ TT\n" + waitPayCnt),
+                waitPayCnt > 0 ? Color.parseColor("#FFFAEB") : Color.parseColor("#F4F8FA"),
+                waitPayCnt > 0 ? COLOR_WARN : COLOR_TEXT_DARK
+        );
+        k2.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openCsTechLookupAtTab(CsTechLookupActivity.TAB_OPEN_PENDING); }
+        });
+
+        Button k3 = createKpiMiniBtn(
+                isEn ? ("🔄 PC Swap\n" + swapCnt) : ("🔄 Đổi PC\n" + swapCnt),
+                swapCnt > 0 ? Color.parseColor("#F4F3FF") : Color.parseColor("#F4F8FA"),
+                swapCnt > 0 ? Color.parseColor("#5925DC") : COLOR_TEXT_DARK
+        );
+        k3.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (isMgr) openManagerApprovalAtTab(ManagerApprovalActivity.TAB_REPLACE_PC);
+                else openCsTechLookupAtTab(CsTechLookupActivity.TAB_REPLACE_PC);
+            }
+        });
+
+        Button k4 = createKpiMiniBtn(
+                isEn ? ("✅ Issued\n" + approvedCnt) : ("✅ Đã cấp\n" + approvedCnt),
+                Color.parseColor("#ECFDF3"),
+                COLOR_SUCCESS
+        );
+        k4.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (isMgr) openManagerApprovalAtTab(ManagerApprovalActivity.TAB_ISSUED_ACTIVE);
+                else openCsTechLookupAtTab(CsTechLookupActivity.TAB_ALL_QUEUE);
+            }
+        });
+
+        row1.addView(k1, kpiGridCellParams(true));
+        row1.addView(k2, kpiGridCellParams(true));
+        row1.addView(k3, kpiGridCellParams(true));
+        row1.addView(k4, kpiGridCellParams(false));
+        card.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpRow2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpRow2.topMargin = dp(6);
+        row2.setLayoutParams(lpRow2);
+
+        Button k5 = createKpiMiniBtn(
+                isEn ? ("🚫 Revoked\n" + revokedCnt) : ("🚫 Thu hồi\n" + revokedCnt),
+                revokedCnt > 0 ? Color.parseColor("#FEE4E2") : Color.parseColor("#F4F8FA"),
+                revokedCnt > 0 ? COLOR_DANGER : COLOR_TEXT_DARK
+        );
+        k5.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (isMgr) openManagerApprovalAtTab(ManagerApprovalActivity.TAB_REVOKED_KEYS);
+                else openCsTechLookupAtTab(CsTechLookupActivity.TAB_ALL_QUEUE);
+            }
+        });
+
+        Button k6 = createKpiMiniBtn(
+                isEn ? ("⏱️ 03h Trial\n" + trialsCnt) : ("⏱️ Dùng thử\n" + trialsCnt),
+                Color.parseColor("#F4F8FA"),
+                COLOR_NAVY
+        );
+        k6.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openCsTechLookupAtTab(CsTechLookupActivity.TAB_TRIALS); }
+        });
+
+        Button k7 = createKpiMiniBtn(
+                isEn ? ("🏥 Batch\n" + batchStr) : ("🏥 HĐ Lô\n" + batchStr),
+                Color.parseColor("#EEF6F8"),
+                COLOR_TEAL
+        );
+        k7.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openCsTechLookupAtTab(CsTechLookupActivity.TAB_BATCHES); }
+        });
+
+        Button k8 = createKpiMiniBtn(
+                isEn ? ("🏦 ACB 24/7\n" + acbAutoCnt) : ("🏦 Tự kích\n" + acbAutoCnt),
+                Color.parseColor("#ECFDF3"),
+                COLOR_SUCCESS
+        );
+        k8.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (canAcc) openAccountingDeskAtTab(AccountingDeskActivity.TAB_BANK_ALL);
+                else openCsTechLookupAtTab(CsTechLookupActivity.TAB_ALL_QUEUE);
+            }
+        });
+
+        row2.addView(k5, kpiGridCellParams(true));
+        row2.addView(k6, kpiGridCellParams(true));
+        row2.addView(k7, kpiGridCellParams(true));
+        row2.addView(k8, kpiGridCellParams(false));
+        card.addView(row2);
+
+        return card;
+    }
+
     private View buildSessionSecurityFooterCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
         LinearLayout card = createCardContainer();
         card.addView(createSectionTitle(isEn
-                ? "🛡️ Personal Phone Security & Session Control"
-                : "🛡️ An toàn Điện thoại Cá nhân & Điều khiển Phiên"));
+                ? "🛡️ Personal Phone Security & Per-User PIN Control"
+                : "🛡️ Bảo mật Điện thoại Cá nhân & Mã PIN Theo Tài khoản"));
 
         TextView tvInfo = new TextView(this);
         tvInfo.setTextColor(COLOR_TEXT_MUTED);
-        tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.7f);
         tvInfo.setPadding(0, dp(6), 0, dp(10));
         tvInfo.setText(isEn
-                ? "• Banking-Safe RASP Clean: 0 Accessibility & 0 Screen-Overlay permissions.\n"
-                  + "• Auto-Lock after 5 minutes in background (unlocks via Fingerprint/Face or 6-digit PIN)."
-                : "• Tương thích App Ngân hàng: 0 quyền Trợ năng & 0 quyền Vẽ đè màn hình.\n"
-                  + "• Tự động khóa bảo vệ sau 5 phút chạy nền (mở lại bằng Vân tay/Khuôn mặt hoặc PIN 6 số).");
+                ? "• Anti-Spy 6-Digit PIN (instant ● masking) is saved per user — signing out keeps your personal PIN for next login.\n"
+                  + "• Banking-Safe RASP Clean: 0 Accessibility & 0 Screen-Overlay permissions."
+                : "• Mã PIN 6 số ẩn tức thì (●) được lưu riêng theo tài khoản — bấm Đăng xuất vẫn giữ nguyên PIN cho lần đăng nhập sau.\n"
+                  + "• Tương thích App Ngân hàng: 0 quyền Trợ năng & 0 quyền Vẽ đè màn hình.");
         card.addView(tvInfo);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnLegal = createSecondaryActionBtn(isEn ? "📜 Corporate Info" : "📜 Pháp nhân & Bảo mật");
+        Button btnChangePin = createSecondaryActionBtn(isEn ? "🔢 Change PIN" : "🔢 Đổi PIN 6 số");
+        btnChangePin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openChangePinScreen();
+            }
+        });
+
+        Button btnLegal = createSecondaryActionBtn(isEn ? "📜 Legal" : "📜 Pháp nhân");
         btnLegal.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1893,21 +2065,21 @@ public final class MainActivity extends Activity {
         btnSignOut.setAllCaps(false);
         btnSignOut.setText(isEn ? "🚪 Sign Out" : "🚪 Đăng xuất");
         btnSignOut.setTextColor(COLOR_DANGER);
-        btnSignOut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnSignOut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         btnSignOut.setTypeface(Typeface.DEFAULT_BOLD);
         btnSignOut.setBackground(roundedBox(Color.parseColor("#FEE4E2"), 9, Color.parseColor("#FDA29B"), 1));
         btnSignOut.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(isEn ? "Sign Out Completely?" : "Đăng xuất hoàn toàn?")
+                        .setTitle(isEn ? "Sign Out (Keep Personal PIN)?" : "Đăng xuất (Giữ Mã PIN 6 số)?")
                         .setMessage(isEn
-                                ? "Clears hardware-encrypted session token and 6-digit Quick PIN from this device."
-                                : "Xóa mã phiên trong AndroidKeyStore và mã PIN 6 số trên điện thoại này.")
+                                ? ("Closes active session for " + sess.account + ". Your personal 6-digit Quick PIN remains saved on this phone so you won't need to recreate it next time.")
+                                : ("Đóng phiên làm việc hiện tại của " + sess.account + ". Mã PIN 6 số cá nhân vẫn được giữ nguyên trên máy để lần đăng nhập sau vào thẳng Bàn làm việc."))
                         .setPositiveButton(isEn ? "Sign Out" : "Đăng xuất", new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
-                                SecureSessionStore.clearSessionAndPin(MainActivity.this);
+                                SecureSessionStore.signOutKeepUserPin(MainActivity.this);
                                 redirectToAuth(false, null);
                             }
                         })
@@ -1916,112 +2088,17 @@ public final class MainActivity extends Activity {
             }
         });
 
-        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, dp(40), 1.2f);
-        lpLeft.rightMargin = dp(8);
-        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(0, dp(40), 0.8f);
-        row.addView(btnLegal, lpLeft);
-        row.addView(btnSignOut, lpRight);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(40), 1.05f);
+        lp1.rightMargin = dp(6);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(40), 0.9f);
+        lp2.rightMargin = dp(6);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, dp(40), 0.95f);
+        row.addView(btnChangePin, lp1);
+        row.addView(btnLegal, lp2);
+        row.addView(btnSignOut, lp3);
         card.addView(row);
 
         return card;
-    }
-
-    // =========================================================================
-    // Dialog: Relay Endpoint & RSA-2048 Public Key Configuration
-    // =========================================================================
-    private void showOtaServerAndKeyDialog(final boolean isEn) {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(8));
-
-        TextView tvStatus = new TextView(this);
-        tvStatus.setTextColor(COLOR_TEXT_MUTED);
-        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
-        tvStatus.setText(StaffConfig.isUsingCustomRelayEndpoint(this)
-                ? (isEn ? "Endpoint: Using Custom HTTPS Relay URL" : "Máy chủ hiện tại: Đang dùng URL HTTPS tùy chỉnh")
-                : (isEn ? "Endpoint: Pre-embedded XOR An Nguyen WebScript" : "Máy chủ hiện tại: Cổng WebScript An Nguyên nhúng sẵn XOR"));
-        box.addView(tvStatus);
-
-        box.addView(createDialogLabel(isEn
-                ? "1. Custom Relay HTTPS URL (blank = embedded An Nguyen default):"
-                : "1. URL Google Apps Script HTTPS tùy chỉnh (để trống = mặc định An Nguyên):"));
-        final EditText etUrl = createDialogInput("https://...",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
-        if (StaffConfig.isUsingCustomRelayEndpoint(this)) {
-            etUrl.setText(StaffConfig.getActiveRelayUrl(this));
-        }
-        box.addView(etUrl);
-
-        box.addView(createDialogLabel(isEn
-                ? "2. Custom Relay Secret Token (blank = embedded token):"
-                : "2. Khóa Relay Secret Token (để trống = dùng khóa mặc định nhúng sẵn):"));
-        final EditText etToken = createDialogInput("X-Relay-Token",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
-        box.addView(etToken);
-
-        box.addView(createDialogLabel(isEn
-                ? "3. Custom RSA-2048 Public Key XML / PEM for ANMAPK1 (optional):"
-                : "3. Khóa công khai RSA-2048 (<RSAKeyValue> từ annguyen_public.xml hoặc PEM — để trống = mặc định):"));
-        final EditText etRsa = createDialogInput("<RSAKeyValue><Modulus>...</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
-        box.addView(etRsa);
-
-        sv.addView(box);
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(isEn ? "⚙️ OTA Server & RSA-2048 Verifier" : "⚙️ Cấu hình Máy chủ OTA & Khóa RSA-2048")
-                .setView(sv)
-                .setPositiveButton(isEn ? "Save" : "Lưu cấu hình", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String u = etUrl.getText().toString().trim();
-                        String t = etToken.getText().toString().trim();
-                        String k = etRsa.getText().toString().trim();
-
-                        if (!u.isEmpty() && !u.startsWith("https://")) {
-                            Toast.makeText(MainActivity.this,
-                                    isEn ? "Relay URL must start with https://" : "URL Máy chủ bắt buộc bắt đầu bằng https://",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        if (!k.isEmpty()) {
-                            try {
-                                StaffConfig.parseRsaPublicKey(k);
-                            } catch (GeneralSecurityException ex) {
-                                Toast.makeText(MainActivity.this,
-                                        (isEn ? "Invalid RSA-2048 key: " : "Khóa RSA-2048 không hợp lệ: ") + ex.getMessage(),
-                                        Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            StaffConfig.saveCustomRsaPublicKey(MainActivity.this, k);
-                        }
-                        StaffConfig.saveCustomRelayEndpoint(MainActivity.this, u, t);
-                        Toast.makeText(MainActivity.this,
-                                isEn ? "Saved OTA & Relay settings." : "Đã lưu cấu hình Máy chủ & Khóa xác thực OTA.",
-                                Toast.LENGTH_SHORT).show();
-                        rebuildWorkspaceUi();
-                    }
-                })
-                .setNeutralButton(isEn ? "Reset Default" : "Khôi phục mặc định", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        StaffConfig.resetToEmbeddedRelayEndpoint(MainActivity.this);
-                        StaffConfig.saveCustomRsaPublicKey(MainActivity.this, "");
-                        Toast.makeText(MainActivity.this,
-                                isEn ? "Restored embedded defaults." : "Đã khôi phục cổng WebScript & Khóa mặc định.",
-                                Toast.LENGTH_SHORT).show();
-                        rebuildWorkspaceUi();
-                    }
-                })
-                .setNegativeButton(isEn ? "Sign Out" : "Đăng xuất", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        SecureSessionStore.clearSessionAndPin(MainActivity.this);
-                        redirectToAuth(false, null);
-                    }
-                });
-        builder.show();
     }
 
     // =========================================================================
@@ -2056,14 +2133,28 @@ public final class MainActivity extends Activity {
         return b;
     }
 
+    private LinearLayout.LayoutParams kpiGridCellParams(boolean withRightMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (withRightMargin) {
+            lp.rightMargin = dp(5);
+        }
+        return lp;
+    }
+
     private Button createKpiMiniBtn(String label, int bgColor, int fgColor) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
+        b.setGravity(Gravity.CENTER);
+        b.setMinimumWidth(0);
+        b.setMinWidth(0);
+        b.setMinimumHeight(dp(42));
+        b.setMinHeight(dp(42));
         b.setTextColor(fgColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setPadding(dp(4), dp(2), dp(4), dp(2));
+        b.setPadding(dp(4), dp(4), dp(4), dp(4));
         b.setBackground(roundedBox(bgColor, 8, Color.parseColor("#CBD9E0"), 1));
         return b;
     }
@@ -2078,34 +2169,6 @@ public final class MainActivity extends Activity {
         b.setPadding(dp(10), dp(2), dp(10), dp(2));
         b.setBackground(roundedBox(Color.parseColor("#EBF6F8"), 9, Color.parseColor("#A7D8E2"), 1));
         return b;
-    }
-
-    private TextView createDialogLabel(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(COLOR_TEXT_DARK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(10), 0, dp(4));
-        return tv;
-    }
-
-    private EditText createDialogInput(String hint, int inputType, boolean multiLine) {
-        EditText et = new EditText(this);
-        et.setHint(hint);
-        et.setInputType(inputType);
-        et.setSingleLine(!multiLine);
-        if (multiLine) {
-            et.setMinLines(2);
-            et.setMaxLines(4);
-            et.setGravity(Gravity.TOP | Gravity.START);
-        }
-        et.setTextColor(COLOR_TEXT_DARK);
-        et.setHintTextColor(Color.parseColor("#90A4AE"));
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        et.setPadding(dp(10), dp(8), dp(10), dp(8));
-        et.setBackground(roundedBox(Color.parseColor("#F8FAFC"), 8, Color.parseColor("#C5D5DC"), 1));
-        return et;
     }
 
     private void copyToClipboard(String label, String content, String toastMsg) {

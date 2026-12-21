@@ -39,6 +39,7 @@ public final class StaffModels {
     public static final String STATUS_WAITING_PAYMENT = "WAITING_PAYMENT";
     public static final String STATUS_ESCALATED_MANAGER = "ESCALATED_MANAGER";
     public static final String STATUS_APPROVED = "APPROVED";
+    public static final String STATUS_REVOKED = "REVOKED";
     public static final String STATUS_REVOKED_REPLACED = "REVOKED_REPLACED";
     public static final String STATUS_REJECTED = "REJECTED";
 
@@ -592,7 +593,7 @@ public final class StaffModels {
                 return STATUS_APPROVED;
             }
             if (u.contains("REVOK")) {
-                return STATUS_REVOKED_REPLACED;
+                return u.contains("REPLACED") ? STATUS_REVOKED_REPLACED : STATUS_REVOKED;
             }
             if (u.contains("REJECT") || u.contains("CANCEL")) {
                 return STATUS_REJECTED;
@@ -629,6 +630,9 @@ public final class StaffModels {
             }
             if (STATUS_APPROVED.equals(status)) {
                 return isEn ? "ISSUED (ANM4)" : "ĐÃ CẤP KEY ANM4";
+            }
+            if (STATUS_REVOKED.equals(status)) {
+                return isEn ? "REVOKED KEY" : "ĐÃ THU HỒI KEY";
             }
             if (STATUS_REVOKED_REPLACED.equals(status)) {
                 return isEn ? "REVOKED / SWAPPED" : "ĐÃ THU HỒI ĐỔI PC";
@@ -824,6 +828,8 @@ public final class StaffModels {
         public final String startedAt;
         public final String expiresAt;
         public final int daysRemaining;
+        public final int remainingMin;
+        public final String pcName;
         public final int trialCount;
         public final String status;
         public final String note;
@@ -841,6 +847,25 @@ public final class StaffModels {
                 int trialCount,
                 String status,
                 String note) {
+            this(trialId, entityCode, deviceCode, customerName, contactPhone, tier,
+                    startedAt, expiresAt, daysRemaining, -1, "", trialCount, status, note);
+        }
+
+        public TrialRegistryItem(
+                String trialId,
+                String entityCode,
+                String deviceCode,
+                String customerName,
+                String contactPhone,
+                String tier,
+                String startedAt,
+                String expiresAt,
+                int daysRemaining,
+                int remainingMin,
+                String pcName,
+                int trialCount,
+                String status,
+                String note) {
             this.trialId = normalizeNfc(trialId);
             this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
             this.deviceCode = normalizeDeviceCode(deviceCode);
@@ -850,21 +875,36 @@ public final class StaffModels {
             this.startedAt = normalizeNfc(startedAt);
             this.expiresAt = normalizeNfc(expiresAt);
             this.daysRemaining = daysRemaining;
+            this.remainingMin = remainingMin;
+            this.pcName = normalizeNfc(pcName);
             this.trialCount = Math.max(1, trialCount);
             this.status = normalizeNfc(status).toUpperCase(Locale.US);
             this.note = normalizeMultilineNfc(note);
         }
 
         public boolean isExpiringSoonOrExpired() {
-            return daysRemaining <= 7 || "EXPIRED".equals(status) || "EXPIRING_SOON".equals(status);
+            if ("EXPIRED".equals(status) || "EXPIRING_SOON".equals(status)) {
+                return true;
+            }
+            if (remainingMin >= 0) {
+                return remainingMin <= 45;
+            }
+            return daysRemaining <= 7;
         }
 
         public String getStatusBadge(boolean isEn) {
             if ("CONVERTED".equals(status)) {
                 return isEn ? "CONVERTED TO PAID" : "ĐÃ LÊN BẢN THƯƠNG MẠI";
             }
-            if (daysRemaining < 0 || "EXPIRED".equals(status)) {
+            if ("EXPIRED".equals(status) || (remainingMin == 0) || (remainingMin < 0 && daysRemaining < 0)) {
+                if (remainingMin >= 0 || daysRemaining <= 0) {
+                    return isEn ? "03H TRIAL EXPIRED" : "HẾT 03 GIỜ DÙNG THỬ";
+                }
                 return isEn ? "TRIAL EXPIRED" : "HẾT HẠN DÙNG THỬ";
+            }
+            if (remainingMin > 0) {
+                return isEn ? ("03H TRIAL · " + remainingMin + "M LEFT")
+                        : ("DÙNG THỬ 03H · CÒN " + remainingMin + "P");
             }
             if (daysRemaining <= 5) {
                 return isEn ? ("EXPIRING IN " + daysRemaining + "D") : ("SẮP HẾT HẠN (" + daysRemaining + " NGÀY)");
@@ -880,6 +920,7 @@ public final class StaffModels {
             return trialId.toLowerCase(Locale.US).contains(q)
                     || deviceCode.toLowerCase(Locale.US).contains(q)
                     || customerName.toLowerCase(Locale.US).contains(q)
+                    || pcName.toLowerCase(Locale.US).contains(q)
                     || contactPhone.toLowerCase(Locale.US).contains(q);
         }
 
@@ -892,11 +933,13 @@ public final class StaffModels {
                     src.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
                     src.optString("deviceCode", ""),
                     src.optString("customerName", ""),
-                    src.optString("contactPhone", ""),
-                    src.optString("tier", TIER_PRO1),
+                    src.optString("contactPhone", src.optString("email", "")),
+                    src.optString("tier", TIER_PRO2),
                     src.optString("startedAt", ""),
                     src.optString("expiresAt", ""),
                     src.optInt("daysRemaining", 0),
+                    src.optInt("remainingMin", -1),
+                    src.optString("pcName", ""),
                     src.optInt("trialCount", 1),
                     src.optString("status", "ACTIVE"),
                     src.optString("note", "")
@@ -1202,9 +1245,15 @@ public final class StaffModels {
         public final int waitingPaymentCount;
         public final int escalatedManagerCount;
         public final int replacePcCount;
+        public final int approvedCount;
+        public final int revokedCount;
+        public final int rejectedCount;
         public final int expiringTrialsCount;
         public final int activeBatchCount;
+        public final int totalUsedBatchSeats;
+        public final int totalMaxBatchSeats;
         public final int totalRemainingBatchSeats;
+        public final String batchSeatsSummary;
         public final int warrantiesCount;
 
         public final List<LicenseRequestItem> requests;
@@ -1254,6 +1303,9 @@ public final class StaffModels {
             int waitPay = 0;
             int escalated = 0;
             int replacePc = 0;
+            int approved = 0;
+            int revoked = 0;
+            int rejected = 0;
             for (LicenseRequestItem item : rList) {
                 if (STATUS_PENDING.equals(item.status)) {
                     pending++;
@@ -1261,6 +1313,12 @@ public final class StaffModels {
                     waitPay++;
                 } else if (STATUS_ESCALATED_MANAGER.equals(item.status)) {
                     escalated++;
+                } else if (STATUS_APPROVED.equals(item.status)) {
+                    approved++;
+                } else if (STATUS_REVOKED.equals(item.status) || STATUS_REVOKED_REPLACED.equals(item.status)) {
+                    revoked++;
+                } else if (STATUS_REJECTED.equals(item.status)) {
+                    rejected++;
                 }
                 if (item.isReplacePcFlow() && item.isActionablePending()) {
                     replacePc++;
@@ -1275,8 +1333,14 @@ public final class StaffModels {
             }
 
             int actBatches = 0;
+            int usedSeats = 0;
+            int maxSeats = 0;
             int remSeats = 0;
             for (BatchContractItem bc : bList) {
+                if (!"CLOSED".equalsIgnoreCase(bc.status)) {
+                    usedSeats += bc.activatedSeats;
+                    maxSeats += bc.totalSeats;
+                }
                 if (bc.getRemainingSeats() > 0 && "ACTIVE".equalsIgnoreCase(bc.status)) {
                     actBatches++;
                     remSeats += bc.getRemainingSeats();
@@ -1287,9 +1351,15 @@ public final class StaffModels {
             this.waitingPaymentCount = waitPay;
             this.escalatedManagerCount = escalated;
             this.replacePcCount = replacePc;
+            this.approvedCount = approved;
+            this.revokedCount = revoked;
+            this.rejectedCount = rejected;
             this.expiringTrialsCount = expTrials;
             this.activeBatchCount = actBatches;
+            this.totalUsedBatchSeats = usedSeats;
+            this.totalMaxBatchSeats = maxSeats;
             this.totalRemainingBatchSeats = remSeats;
+            this.batchSeatsSummary = usedSeats + "/" + maxSeats;
             this.warrantiesCount = wList.size();
         }
 
@@ -1486,6 +1556,8 @@ public final class StaffModels {
         public final String matchStatus;
         public final String matchedRequestId;
         public final String matchedDeviceCode;
+        public final String issuedTier;
+        public final long requiredAmountVnd;
         public final String sourceChannel;
         public final String note;
 
@@ -1503,6 +1575,27 @@ public final class StaffModels {
                 String matchedDeviceCode,
                 String sourceChannel,
                 String note) {
+            this(txId, entityCode, bankName, accountNumber, amountVnd, transferContent,
+                    senderName, txTimestamp, matchStatus, matchedRequestId, matchedDeviceCode,
+                    "", 0L, sourceChannel, note);
+        }
+
+        public BankTransactionItem(
+                String txId,
+                String entityCode,
+                String bankName,
+                String accountNumber,
+                long amountVnd,
+                String transferContent,
+                String senderName,
+                String txTimestamp,
+                String matchStatus,
+                String matchedRequestId,
+                String matchedDeviceCode,
+                String issuedTier,
+                long requiredAmountVnd,
+                String sourceChannel,
+                String note) {
             this.txId = normalizeNfc(txId);
             this.entityCode = LegalInfo.normalizeEntityCode(entityCode);
             this.bankName = normalizeNfc(bankName);
@@ -1511,13 +1604,34 @@ public final class StaffModels {
             this.transferContent = normalizeNfc(transferContent);
             this.senderName = normalizeNfc(senderName);
             this.txTimestamp = normalizeNfc(txTimestamp);
-            String st = normalizeNfc(matchStatus).toUpperCase(Locale.US);
-            this.matchStatus = st.isEmpty() ? BANK_MATCH_UNMATCHED : st;
+            this.matchStatus = normalizeBankStatus(matchStatus);
             this.matchedRequestId = normalizeNfc(matchedRequestId);
             this.matchedDeviceCode = matchedDeviceCode == null || matchedDeviceCode.trim().isEmpty()
                     ? "" : normalizeDeviceCode(matchedDeviceCode);
+            this.issuedTier = normalizeNfc(issuedTier).toUpperCase(Locale.US);
+            this.requiredAmountVnd = Math.max(0L, requiredAmountVnd);
             this.sourceChannel = normalizeNfc(sourceChannel);
             this.note = normalizeMultilineNfc(note);
+        }
+
+        public static String normalizeBankStatus(String raw) {
+            String st = normalizeNfc(raw).toUpperCase(Locale.US);
+            if ("AUTO_ACTIVATED".equals(st) || BANK_MATCH_AUTO.equals(st)) {
+                return BANK_MATCH_AUTO;
+            }
+            if (BANK_MATCH_WAIT_PIN.equals(st)) {
+                return BANK_MATCH_WAIT_PIN;
+            }
+            if (BANK_MATCH_MANUAL.equals(st)) {
+                return BANK_MATCH_MANUAL;
+            }
+            if (BANK_MATCH_PARTIAL.equals(st)) {
+                return BANK_MATCH_PARTIAL;
+            }
+            if ("IGNORED_ACCOUNT".equals(st) || BANK_MATCH_IGNORED.equals(st)) {
+                return BANK_MATCH_IGNORED;
+            }
+            return BANK_MATCH_UNMATCHED;
         }
 
         public boolean isActionRequired() {
@@ -1526,21 +1640,21 @@ public final class StaffModels {
 
         public String getStatusBadge(boolean isEn) {
             if (BANK_MATCH_AUTO.equals(matchStatus)) {
-                return isEn ? "AUTO ACTIVATED" : "TỰ KHỚP VIETQR";
+                return isEn ? "✅ AUTO ACTIVATED" : "✅ ĐÃ TỰ KÍCH HOẠT";
             }
             if (BANK_MATCH_WAIT_PIN.equals(matchStatus)) {
-                return isEn ? "MATCHED · WAIT PIN" : "ĐỦ TIỀN · CHỜ PIN";
+                return isEn ? "⏳ MATCHED · WAIT PIN" : "⏳ ĐỦ TIỀN - CHỜ PIN";
             }
             if (BANK_MATCH_MANUAL.equals(matchStatus)) {
-                return isEn ? "MANUAL MATCHED" : "ĐÃ KHỚP THỦ CÔNG";
+                return isEn ? "✓ MANUAL MATCHED" : "✓ ĐÃ KHỚP THỦ CÔNG";
             }
             if (BANK_MATCH_PARTIAL.equals(matchStatus)) {
-                return isEn ? "PARTIAL / CHECK PRICE" : "LỆCH TIỀN / CỌC";
+                return isEn ? "⚠ PARTIAL AMOUNT" : "⚠ THIẾU TIỀN";
             }
             if (BANK_MATCH_IGNORED.equals(matchStatus)) {
-                return isEn ? "HARDWARE / INTERNAL" : "THU TBYT / NỘI BỘ";
+                return isEn ? "⊘ NON-LICENSE / OTHER" : "⊘ KHÁC STK / NỘI BỘ";
             }
-            return isEn ? "UNMATCHED SYNTAX" : "CHƯA RÕ MÃ MÁY";
+            return isEn ? "❓ UNMATCHED" : "❓ CHƯA RÕ MÃ MÁY";
         }
 
         public boolean matchesQuery(String lowerQuery) {
@@ -1579,19 +1693,9 @@ public final class StaffModels {
                 String devCode,
                 String auditNote) {
             return new BankTransactionItem(
-                    txId,
-                    entityCode,
-                    bankName,
-                    accountNumber,
-                    amountVnd,
-                    transferContent,
-                    senderName,
-                    txTimestamp,
-                    newMatchStatus,
-                    reqId,
-                    devCode,
-                    sourceChannel,
-                    auditNote
+                    txId, entityCode, bankName, accountNumber, amountVnd, transferContent,
+                    senderName, txTimestamp, newMatchStatus, reqId, devCode,
+                    issuedTier, requiredAmountVnd, sourceChannel, auditNote
             );
         }
 
@@ -1599,6 +1703,7 @@ public final class StaffModels {
             if (obj == null) {
                 return null;
             }
+            String stRaw = obj.optString("rawPortalStatus", obj.optString("matchStatus", BANK_MATCH_UNMATCHED));
             return new BankTransactionItem(
                     obj.optString("txId", ""),
                     obj.optString("entityCode", LegalInfo.ENTITY_CODE_AN_NGUYEN),
@@ -1608,9 +1713,11 @@ public final class StaffModels {
                     obj.optString("transferContent", ""),
                     obj.optString("senderName", ""),
                     obj.optString("txTimestamp", ""),
-                    obj.optString("matchStatus", BANK_MATCH_UNMATCHED),
+                    stRaw,
                     obj.optString("matchedRequestId", ""),
                     obj.optString("matchedDeviceCode", ""),
+                    obj.optString("issuedTier", ""),
+                    obj.optLong("requiredAmountVnd", 0L),
                     obj.optString("sourceChannel", "GMAIL_ACB_BRIDGE"),
                     obj.optString("note", "")
             );
@@ -2329,6 +2436,10 @@ public final class StaffModels {
         public final List<ContractReceivableItem> receivables;
         public final List<RevokedKeyItem> revokedKeys;
 
+        public final int autoActivatedBankCount;
+        public final int waitPinBankCount;
+        public final int partialBankCount;
+        public final int manualMatchedBankCount;
         public final int unmatchedBankCount;
         public final long unmatchedBankAmountVnd;
         public final int pendingEinvoiceCount;
@@ -2375,9 +2486,22 @@ public final class StaffModels {
                     ? Collections.<RevokedKeyItem>emptyList()
                     : Collections.unmodifiableList(new ArrayList<RevokedKeyItem>(revokedKeys));
 
+            int autoCnt = 0;
+            int waitPinCnt = 0;
+            int partCnt = 0;
+            int manCnt = 0;
             int unm = 0;
             long unmVnd = 0L;
             for (BankTransactionItem tx : this.bankTransactions) {
+                if (BANK_MATCH_AUTO.equals(tx.matchStatus)) {
+                    autoCnt++;
+                } else if (BANK_MATCH_WAIT_PIN.equals(tx.matchStatus)) {
+                    waitPinCnt++;
+                } else if (BANK_MATCH_MANUAL.equals(tx.matchStatus)) {
+                    manCnt++;
+                } else if (BANK_MATCH_PARTIAL.equals(tx.matchStatus)) {
+                    partCnt++;
+                }
                 if (tx.isActionRequired()) {
                     unm++;
                     unmVnd += tx.amountVnd;
@@ -2412,6 +2536,10 @@ public final class StaffModels {
                 }
             }
 
+            this.autoActivatedBankCount = autoCnt;
+            this.waitPinBankCount = waitPinCnt;
+            this.partialBankCount = partCnt;
+            this.manualMatchedBankCount = manCnt;
             this.unmatchedBankCount = unm;
             this.unmatchedBankAmountVnd = unmVnd;
             this.pendingEinvoiceCount = pEinv;

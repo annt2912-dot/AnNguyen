@@ -5,20 +5,24 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.text.method.TransformationMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -32,15 +36,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Man hinh Xac thuc Phan quyen & Mo khoa Nhanh (Giai doan 1.2):
- * 1) MODE_LOGIN     : Dang nhap 3 nhom vai tro (CSKH-Ky thuat / Ke toan / Quan ly-GD) & chon Phap nhan.
- * 2) MODE_SETUP_PIN : Tao ma PIN 6 so ma hoa PBKDF2 + bat mo khoa Van tay / Khuon mat.
- * 3) MODE_UNLOCK    : Mo khoa 1 cham bang BiometricPrompt hoac PIN 6 so + tu dong quet thu hoi phien tu xa.
+ * Man hinh Xac thuc Phan quyen & Mo khoa Nhanh — Nang cap Giai doan 2 (v1.4.0):
+ * 1) Che giau ky tu PIN tuc thi (0ms delay): Moi so vua chon duoc bien thanh dau cham tron dac (●) ngay lap tuc
+ *    qua InstantDotTransformationMethod + Ban phim so Bao mat Chong Nhin Trom (khong bong bong phong to phim,
+ *    khong lo so 1.5 giay nhu PasswordTransformationMethod mac dinh cua Android).
+ * 2) Luu Ma PIN 6 so rieng theo tung User: User da tao PIN tren may khi Dang xuat roi Dang nhap lai bang mat khau
+ *    se khong phai tao lai PIN nua ma vao thang Ban lam viec; ho tro Doi Ma PIN 6 so khi can.
+ * 3) Khoa co dinh cong Relay & OTA mac dinh (0 nut cai dat May chu / OTA tuy chinh).
  */
 public final class AuthActivity extends Activity {
 
     public static final String EXTRA_FORCE_UNLOCK = "force_unlock";
     public static final String EXTRA_REVOKED_REASON = "revoked_reason";
+    public static final String EXTRA_CHANGE_PIN = "change_existing_pin";
 
     private static final int MODE_LOGIN = 1;
     private static final int MODE_SETUP_PIN = 2;
@@ -59,6 +67,7 @@ public final class AuthActivity extends Activity {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
     private int currentMode = MODE_LOGIN;
+    private boolean isChangingExistingPin = false;
     private String selectedRole = StaffConfig.ROLE_STAFF_TECH_CS;
     private String selectedEntity = LegalInfo.ENTITY_CODE_AN_NGUYEN;
     private SecureSessionStore.StaffSession pendingPinSession = null;
@@ -70,15 +79,79 @@ public final class AuthActivity extends Activity {
     private TextView tvStatusBanner;
     private ProgressBar progressInline;
     private EditText etUnlockPinField;
+    private EditText activeKeypadTarget;
+
+    /**
+     * Bo bien doi ky tu Bao mat Tuc thi (0ms flash):
+     * Khac voi PasswordTransformationMethod mac dinh cua Android (hien so ro 1.5 giay truoc khi an),
+     * lop nay bien moi chu so / ky tu thanh dau cham tron dac '●' (\u25CF) ngay tai thoi diem cham phim.
+     */
+    private static final class InstantDotTransformationMethod implements TransformationMethod {
+        static final InstantDotTransformationMethod INSTANCE = new InstantDotTransformationMethod();
+
+        private static final class DotMaskedCharSequence implements CharSequence {
+            private final CharSequence source;
+
+            DotMaskedCharSequence(CharSequence source) {
+                this.source = source;
+            }
+
+            @Override
+            public int length() {
+                return source != null ? source.length() : 0;
+            }
+
+            @Override
+            public char charAt(int index) {
+                return '\u25CF';
+            }
+
+            @Override
+            public CharSequence subSequence(int start, int end) {
+                if (source == null) {
+                    return "";
+                }
+                return new DotMaskedCharSequence(source.subSequence(start, end));
+            }
+
+            @Override
+            public String toString() {
+                int len = length();
+                StringBuilder sb = new StringBuilder(len);
+                for (int i = 0; i < len; i++) {
+                    sb.append('\u25CF');
+                }
+                return sb.toString();
+            }
+        }
+
+        @Override
+        public CharSequence getTransformation(CharSequence source, View view) {
+            return new DotMaskedCharSequence(source);
+        }
+
+        @Override
+        public void onFocusChanged(View view, CharSequence sourceText, boolean focused, int direction, Rect previouslyFocusedRect) {
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureStatusBar();
+        StaffConfig.purgeLegacyCustomOverrides(this);
+
+        boolean wantChangePin = getIntent().getBooleanExtra(EXTRA_CHANGE_PIN, false);
 
         if (SecureSessionStore.hasActiveSession(this)) {
-            if (!SecureSessionStore.hasQuickPin(this)) {
-                pendingPinSession = SecureSessionStore.loadSession(this);
+            SecureSessionStore.StaffSession activeSess = SecureSessionStore.loadSession(this);
+            if (wantChangePin && activeSess != null && !SecureSessionStore.isUnlockRequired(this)) {
+                pendingPinSession = activeSess;
+                isChangingExistingPin = SecureSessionStore.hasQuickPinForAccount(this, activeSess.account);
+                currentMode = MODE_SETUP_PIN;
+            } else if (!SecureSessionStore.hasQuickPin(this)) {
+                pendingPinSession = activeSess;
+                isChangingExistingPin = false;
                 currentMode = MODE_SETUP_PIN;
             } else if (!SecureSessionStore.isUnlockRequired(this)
                     && !getIntent().getBooleanExtra(EXTRA_FORCE_UNLOCK, false)) {
@@ -155,6 +228,7 @@ public final class AuthActivity extends Activity {
 
     private void rebuildScreenUi() {
         final boolean isEn = StaffConfig.isEnglish(this);
+        activeKeypadTarget = null;
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -164,7 +238,7 @@ public final class AuthActivity extends Activity {
         outer.setOrientation(LinearLayout.VERTICAL);
         outer.setBackgroundColor(COLOR_BG);
 
-        // 1. Corporate Top Header
+        // 1. Corporate Top Header (Locked Default Server — No OTA Settings button)
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setBackgroundColor(COLOR_NAVY);
@@ -191,18 +265,6 @@ public final class AuthActivity extends Activity {
             }
         });
         topRow.addView(btnLang);
-
-        Button btnServer = createHeaderActionChip(isEn ? "⚙️ Server" : "⚙️ Máy chủ");
-        LinearLayout.LayoutParams lpSrv = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
-        lpSrv.leftMargin = dp(6);
-        btnServer.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showRelayServerConfigDialog();
-            }
-        });
-        topRow.addView(btnServer, lpSrv);
         header.addView(topRow);
 
         TextView tvLegal = new TextView(this);
@@ -215,8 +277,8 @@ public final class AuthActivity extends Activity {
 
         TextView tvSub = new TextView(this);
         tvSub.setText(isEn
-                ? "v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · Banking-Safe RASP Clean · AES-256 Keystore"
-                : "Bản v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · Sạch quyền Ngân hàng · Khóa phần cứng AES-256");
+                ? "v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · Per-User Anti-Spy PIN · AES-256 Keystore"
+                : "Bản v" + StaffConfig.APP_SEMVER + " (Build " + StaffConfig.APP_VERSION_CODE + ") · PIN Ẩn Tức Thì Theo User · AES-256 Keystore");
         tvSub.setTextColor(Color.parseColor("#CBE4EE"));
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         header.addView(tvSub);
@@ -291,7 +353,7 @@ public final class AuthActivity extends Activity {
     }
 
     // -------------------------------------------------------------------------
-    // MODE 1: Role-Based Login Screen
+    // MODE 1: Role-Based Login Screen (Auto-skips PIN setup if User already has PIN)
     // -------------------------------------------------------------------------
     private void buildLoginCard(LinearLayout parent, final boolean isEn) {
         LinearLayout card = new LinearLayout(this);
@@ -301,8 +363,8 @@ public final class AuthActivity extends Activity {
 
         TextView tvCardTitle = new TextView(this);
         tvCardTitle.setText(isEn
-                ? "1. Staff Sign-In (Work-From-Home Mobile Desk)"
-                : "1. Đăng nhập Nhân sự Làm việc tại nhà");
+                ? "1. Staff Sign-In (Synced with AdminPortal)"
+                : "1. Đăng nhập Nhân sự & Điều hành");
         tvCardTitle.setTextColor(COLOR_NAVY);
         tvCardTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tvCardTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -314,7 +376,7 @@ public final class AuthActivity extends Activity {
         tvDevice.setTextColor(COLOR_TEXT_MUTED);
         tvDevice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tvDevice.setTypeface(Typeface.MONOSPACE);
-        tvDevice.setPadding(0, dp(4), 0, dp(12));
+        tvDevice.setPadding(0, dp(4), 0, dp(10));
         card.addView(tvDevice);
 
         // Role Selector Chips
@@ -388,93 +450,84 @@ public final class AuthActivity extends Activity {
         });
 
         // Account & Secret Inputs
-        card.addView(createFieldLabel(isEn ? "Staff Email or Employee Code:" : "Email công ty hoặc Mã nhân viên:"));
+        card.addView(createFieldLabel(isEn ? "Staff Email or Admin Account:" : "Email công ty hoặc Tài khoản (admin / info@...):"));
         final EditText etAccount = createStyledInput(
-                isEn ? "e.g. cskh@annguyenmed.vn" : "VD: cskh@annguyenmed.vn",
+                isEn ? "e.g. info@annguyenmed.vn or admin" : "VD: info@annguyenmed.vn hoặc admin",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         );
+        String lastAcc = SecureSessionStore.getLastSignedInAccount(this);
+        if (!lastAcc.isEmpty()) {
+            etAccount.setText(lastAcc);
+            etAccount.setSelection(lastAcc.length());
+            if ("admin".equalsIgnoreCase(lastAcc) || "info@annguyenmed.vn".equalsIgnoreCase(lastAcc)) {
+                chipMgr.performClick();
+            }
+        }
         card.addView(etAccount);
 
-        card.addView(createFieldLabel(isEn ? "Access Password / Portal Key:" : "Mật khẩu / Khóa truy cập nội bộ:"));
+        final TextView tvSavedPinHint = new TextView(this);
+        tvSavedPinHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
+        tvSavedPinHint.setTextColor(COLOR_SUCCESS);
+        tvSavedPinHint.setPadding(dp(2), dp(4), dp(2), 0);
+        updateSavedPinHintLabel(tvSavedPinHint, etAccount.getText().toString(), isEn);
+        card.addView(tvSavedPinHint);
+
+        etAccount.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                updateSavedPinHintLabel(tvSavedPinHint, s != null ? s.toString() : "", isEn);
+            }
+        });
+
+        card.addView(createFieldLabel(isEn ? "Access Password / ADMIN_PORTAL_KEY:" : "Mật khẩu / Khóa truy cập nội bộ:"));
         final EditText etSecret = createStyledInput(
-                isEn ? "Enter staff password" : "Nhập mật khẩu nhân viên",
+                isEn ? "Enter password" : "Nhập mật khẩu truy cập",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
         );
         card.addView(etSecret);
-
-        // Pre-Stage-4 Controlled Internal Test Mode Switch + Quick Fill Buttons
-        final CheckBox cbTestMode = new CheckBox(this);
-        cbTestMode.setChecked(SecureSessionStore.isInternalTestModeAllowed(this));
-        cbTestMode.setTextColor(COLOR_TEXT_DARK);
-        cbTestMode.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        cbTestMode.setText(isEn
-                ? "Allow Pre-Stage-4 Controlled Test Login (Key: AnNguyen@2026)"
-                : "Cho phép Đăng nhập Kiểm thử Nội bộ trước GĐ 4 (Mã mẫu: AnNguyen@2026)");
-        cbTestMode.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SecureSessionStore.setInternalTestModeAllowed(AuthActivity.this, cbTestMode.isChecked());
-            }
-        });
-        LinearLayout.LayoutParams lpCb = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpCb.topMargin = dp(8);
-        card.addView(cbTestMode, lpCb);
-
-        LinearLayout demoRow = new LinearLayout(this);
-        demoRow.setOrientation(LinearLayout.HORIZONTAL);
-        demoRow.setPadding(0, dp(6), 0, dp(12));
-        Button btnFillCs = createMiniDemoFillBtn(isEn ? "Fill CS/Tech" : "Mẫu CSKH");
-        Button btnFillAcc = createMiniDemoFillBtn(isEn ? "Fill Acc" : "Mẫu Kế toán");
-        Button btnFillMgr = createMiniDemoFillBtn(isEn ? "Fill Manager" : "Mẫu Quản lý");
-        btnFillCs.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                etAccount.setText("cskh@annguyenmed.vn");
-                etSecret.setText(RelayApiClient.INTERNAL_DEMO_ACCESS_KEY);
-                chipCs.performClick();
-            }
-        });
-        btnFillAcc.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                etAccount.setText("ketoan@annguyenmed.vn");
-                etSecret.setText(RelayApiClient.INTERNAL_DEMO_ACCESS_KEY);
-                chipAcc.performClick();
-            }
-        });
-        btnFillMgr.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                etAccount.setText("quanly@annguyenmed.vn");
-                etSecret.setText(RelayApiClient.INTERNAL_DEMO_ACCESS_KEY);
-                chipMgr.performClick();
-            }
-        });
-        demoRow.addView(btnFillCs, lpChip);
-        demoRow.addView(btnFillAcc, lpChip);
-        demoRow.addView(btnFillMgr, lpChipLast);
-        card.addView(demoRow);
 
         final Button btnLogin = createPrimaryButton(
                 isEn ? "🔐 SIGN IN & ENCRYPT SESSION" : "🔐 ĐĂNG NHẬP & MÃ HÓA PHIÊN LÀM VIỆC",
                 COLOR_TEAL
         );
+        LinearLayout.LayoutParams lpLoginBtn = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        lpLoginBtn.topMargin = dp(14);
         btnLogin.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 performStaffLogin(
                         etAccount.getText().toString(),
                         etSecret.getText().toString(),
-                        cbTestMode.isChecked(),
+                        false,
                         btnLogin,
                         isEn
                 );
             }
         });
-        card.addView(btnLogin);
+        card.addView(btnLogin, lpLoginBtn);
 
         parent.addView(card);
+    }
+
+    private void updateSavedPinHintLabel(TextView tvHint, String typedAccount, boolean isEn) {
+        if (tvHint == null) {
+            return;
+        }
+        if (SecureSessionStore.hasQuickPinForAccount(this, typedAccount)) {
+            tvHint.setText(isEn
+                    ? "✓ 6-digit Quick PIN already saved for this user — sign in will enter Workspace directly."
+                    : "✓ Tài khoản này đã có sẵn Mã PIN 6 số trên máy — đăng nhập xong sẽ vào thẳng Bàn làm việc.");
+            tvHint.setVisibility(View.VISIBLE);
+        } else {
+            tvHint.setVisibility(View.GONE);
+        }
     }
 
     private void performStaffLogin(
@@ -525,7 +578,21 @@ public final class AuthActivity extends Activity {
                             return;
                         }
 
+                        // Neu User nay da tung tao Ma PIN 6 so tren thiet bi -> bo qua man hinh tao PIN, vao thang Ban lam viec!
+                        if (SecureSessionStore.hasQuickPinForAccount(AuthActivity.this, res.session.account)) {
+                            SecureSessionStore.markUnlockedNow(AuthActivity.this);
+                            Toast.makeText(
+                                    AuthActivity.this,
+                                    isEn ? ("Welcome back, " + res.session.fullName + " (Quick PIN restored).")
+                                            : ("Đã đăng nhập & khôi phục Mã PIN 6 số của " + res.session.account + "."),
+                                    Toast.LENGTH_SHORT
+                            ).show();
+                            navigateToMainWorkspace();
+                            return;
+                        }
+
                         pendingPinSession = res.session;
+                        isChangingExistingPin = false;
                         currentMode = MODE_SETUP_PIN;
                         rebuildScreenUi();
                         showBanner(res.message, false);
@@ -536,96 +603,195 @@ public final class AuthActivity extends Activity {
     }
 
     // -------------------------------------------------------------------------
-    // MODE 2: First-Time 6-Digit Quick PIN + Biometric Setup
+    // MODE 2: Anti-Shoulder-Surfing 6-Digit PIN Setup / Voluntary PIN Change
     // -------------------------------------------------------------------------
     private void buildSetupPinCard(LinearLayout parent, final boolean isEn) {
-        SecureSessionStore.StaffSession sess = pendingPinSession != null
+        final SecureSessionStore.StaffSession sess = pendingPinSession != null
                 ? pendingPinSession
                 : SecureSessionStore.loadSession(this);
+        final String targetAccount = sess != null ? sess.account : "";
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(roundedBox(COLOR_CARD, 14, Color.parseColor("#D6E2E8"), 1));
-        card.setPadding(dp(16), dp(16), dp(16), dp(18));
+        card.setPadding(dp(16), dp(15), dp(16), dp(16));
 
         TextView tvTitle = new TextView(this);
-        tvTitle.setText(isEn
-                ? "2. Set Up 6-Digit Quick PIN & Biometric Lock"
-                : "2. Thiết lập Mã PIN 6 số & Mở khóa Vân tay");
+        tvTitle.setText(isChangingExistingPin
+                ? (isEn ? "🔢 Change Personal 6-Digit Quick PIN" : "🔢 Đổi Mã PIN Mở Nhanh 6 Số Cá Nhân")
+                : (isEn ? "2. Set Up 6-Digit Quick PIN (One-Time Per User)"
+                : "2. Thiết lập Mã PIN 6 số (Chỉ tạo 1 lần cho tài khoản này)"));
         tvTitle.setTextColor(COLOR_NAVY);
         tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(tvTitle);
 
         TextView tvDesc = new TextView(this);
-        String who = sess != null ? (sess.fullName + " (" + StaffConfig.getRoleShortBadge(sess.role, isEn) + ")") : "";
-        tvDesc.setText((isEn
-                ? "Signed in as: " + who + ". Create a 6-digit PIN so you can unlock quickly at home without re-entering your long password."
-                : "Đã xác thực: " + who + ". Hãy tạo mã PIN 6 chữ số để mở nhanh ứng dụng ở nhà mà không phải nhập lại mật khẩu dài."));
+        String who = sess != null ? (sess.fullName + " · " + sess.account) : "";
+        tvDesc.setText(isEn
+                ? ("Account: " + who + "\nDigits hide into solid dots (●) immediately upon tap with zero popup preview. Your PIN stays saved even if you sign out later.")
+                : ("Tài khoản: " + who + "\nMỗi chữ số chọn xong sẽ ẩn ngay thành dấu chấm tròn (●) không hiện bóng phóng to phím. Mã PIN được lưu riêng cho tài khoản này kể cả khi đăng xuất."));
         tvDesc.setTextColor(COLOR_TEXT_MUTED);
-        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        tvDesc.setPadding(0, dp(6), 0, dp(10));
+        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tvDesc.setPadding(0, dp(5), 0, dp(8));
         card.addView(tvDesc);
 
-        card.addView(createFieldLabel(isEn ? "Enter 6-Digit Quick PIN:" : "Nhập Mã PIN mở nhanh (6 chữ số):"));
-        final EditText etPin1 = createSixDigitPinInput(isEn ? "6 digits (0-9)" : "Nhập 6 chữ số (0-9)");
+        final EditText etCurrentPin;
+        if (isChangingExistingPin) {
+            card.addView(createFieldLabel(isEn ? "Current 6-Digit PIN:" : "Nhập Mã PIN 6 số hiện tại:"));
+            etCurrentPin = createAntiSpySixDigitPinInput("○○○○○○");
+            card.addView(etCurrentPin);
+        } else {
+            etCurrentPin = null;
+        }
+
+        card.addView(createFieldLabel(isChangingExistingPin
+                ? (isEn ? "New 6-Digit Quick PIN:" : "Nhập Mã PIN 6 số mới:")
+                : (isEn ? "Choose 6-Digit Quick PIN:" : "Chọn Mã PIN mở nhanh (6 chữ số):")));
+        final EditText etPin1 = createAntiSpySixDigitPinInput("○○○○○○");
         card.addView(etPin1);
 
-        card.addView(createFieldLabel(isEn ? "Confirm 6-Digit Quick PIN:" : "Nhập lại Mã PIN 6 chữ số:"));
-        final EditText etPin2 = createSixDigitPinInput(isEn ? "Re-enter 6 digits" : "Xác nhận lại 6 chữ số");
+        card.addView(createFieldLabel(isEn ? "Confirm 6-Digit Quick PIN:" : "Xác nhận lại Mã PIN 6 chữ số:"));
+        final EditText etPin2 = createAntiSpySixDigitPinInput("○○○○○○");
         card.addView(etPin2);
+
+        final EditText[] pinInputs = isChangingExistingPin
+                ? new EditText[]{etCurrentPin, etPin1, etPin2}
+                : new EditText[]{etPin1, etPin2};
+
+        View.OnClickListener selectTargetClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (v instanceof EditText) {
+                    setActivePinTarget((EditText) v, pinInputs);
+                }
+            }
+        };
+        for (EditText box : pinInputs) {
+            box.setOnClickListener(selectTargetClick);
+            box.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    if (hasFocus && v instanceof EditText) {
+                        setActivePinTarget((EditText) v, pinInputs);
+                    }
+                }
+            });
+        }
+
+        // Tu dong chuyen o nhap ke tiep ngay khi chon du 6 so
+        if (etCurrentPin != null) {
+            etCurrentPin.addTextChangedListener(new SimpleSixDigitAdvanceWatcher(new Runnable() {
+                @Override
+                public void run() {
+                    setActivePinTarget(etPin1, pinInputs);
+                }
+            }));
+        }
+        etPin1.addTextChangedListener(new SimpleSixDigitAdvanceWatcher(new Runnable() {
+            @Override
+            public void run() {
+                setActivePinTarget(etPin2, pinInputs);
+            }
+        }));
+
+        setActivePinTarget(etCurrentPin != null ? etCurrentPin : etPin1, pinInputs);
+
+        // Ban phim so Bao mat Chong Nhin Trom (0ms flash, 0 key popup bubble)
+        card.addView(buildSilentAntiPeekKeypad(isEn, null));
 
         final boolean bioSupported = BiometricLockHelper.canUseBiometricUnlock(this);
         final CheckBox cbBio = new CheckBox(this);
-        cbBio.setChecked(bioSupported);
+        boolean defaultBio = bioSupported && (!isChangingExistingPin
+                || SecureSessionStore.isBiometricEnabledForAccount(this, targetAccount));
+        cbBio.setChecked(defaultBio);
         cbBio.setEnabled(bioSupported);
         cbBio.setTextColor(COLOR_TEXT_DARK);
-        cbBio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        cbBio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         cbBio.setText(bioSupported
-                ? (isEn ? "Enable Fingerprint / Face Unlock (BiometricPrompt)"
-                : "Bật mở khóa nhanh bằng Vân tay / Khuôn mặt (BiometricPrompt)")
-                : (isEn ? "Biometric not enrolled on this phone (6-digit PIN will be used)"
-                : "Điện thoại chưa cài Vân tay / Khuôn mặt (sẽ mở khóa bằng PIN 6 số)"));
+                ? (isEn ? "Enable Fingerprint / Face Unlock for this account"
+                : "Bật mở khóa nhanh bằng Vân tay / Khuôn mặt cho tài khoản này")
+                : (isEn ? "Biometric not enrolled on phone (using 6-digit PIN)"
+                : "Điện thoại chưa cài Vân tay / Khuôn mặt (dùng Mã PIN 6 số)"));
         LinearLayout.LayoutParams lpBio = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpBio.topMargin = dp(10);
-        lpBio.bottomMargin = dp(14);
+        lpBio.topMargin = dp(8);
+        lpBio.bottomMargin = dp(10);
         card.addView(cbBio, lpBio);
 
         Button btnSavePin = createPrimaryButton(
-                isEn ? "✅ SAVE QUICK LOCK & ENTER WORKSPACE" : "✅ LƯU KHÓA NHANH & VÀO BÀN LÀM VIỆC",
+                isChangingExistingPin
+                        ? (isEn ? "✅ UPDATE 6-DIGIT PIN" : "✅ CẬP NHẬT MÃ PIN 6 SỐ MỚI")
+                        : (isEn ? "✅ SAVE PERSONAL PIN & ENTER WORKSPACE" : "✅ LƯU MÃ PIN CÁ NHÂN & VÀO BÀN LÀM VIỆC"),
                 COLOR_NAVY
         );
         btnSavePin.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (isChangingExistingPin && etCurrentPin != null) {
+                    String cur = etCurrentPin.getText().toString().trim();
+                    if (!SecureSessionStore.isValidSixDigitPin(cur)) {
+                        showBanner(isEn ? "Please enter your current 6-digit PIN."
+                                : "Vui lòng nhập đủ 6 chữ số Mã PIN hiện tại.", true);
+                        setActivePinTarget(etCurrentPin, pinInputs);
+                        return;
+                    }
+                    if (!SecureSessionStore.verifyQuickPinForAccount(AuthActivity.this, targetAccount, cur, false)) {
+                        etCurrentPin.setText("");
+                        int rem = SecureSessionStore.getRemainingPinAttempts(AuthActivity.this);
+                        showBanner(isEn
+                                ? ("Current PIN is incorrect (" + rem + " attempts left).")
+                                : ("Mã PIN hiện tại không đúng (còn " + rem + " lần thử)."), true);
+                        setActivePinTarget(etCurrentPin, pinInputs);
+                        return;
+                    }
+                }
+
                 String p1 = etPin1.getText().toString().trim();
                 String p2 = etPin2.getText().toString().trim();
                 if (!SecureSessionStore.isValidSixDigitPin(p1)) {
                     showBanner(isEn ? "Quick PIN must be exactly 6 digits (0-9)."
                             : "Mã PIN mở nhanh phải gồm đúng 6 chữ số (0-9).", true);
+                    setActivePinTarget(etPin1, pinInputs);
                     return;
                 }
                 if (!p1.equals(p2)) {
-                    showBanner(isEn ? "Confirmation PIN does not match."
-                            : "Hai ô Mã PIN 6 số chưa trùng khớp nhau.", true);
+                    etPin2.setText("");
+                    showBanner(isEn ? "Confirmation PIN does not match. Please tap 6 digits again."
+                            : "Mã PIN xác nhận chưa khớp. Vui lòng chọn lại 6 chữ số ở ô xác nhận.", true);
+                    setActivePinTarget(etPin2, pinInputs);
                     return;
                 }
-                if (!SecureSessionStore.setupQuickPin(AuthActivity.this, p1)) {
+                if (!SecureSessionStore.setupQuickPinForAccount(AuthActivity.this, targetAccount, p1)) {
                     showBanner(isEn ? "Could not save PIN hash." : "Lỗi lưu mã băm PIN bảo mật.", true);
                     return;
                 }
-                SecureSessionStore.setBiometricEnabled(AuthActivity.this, bioSupported && cbBio.isChecked());
+                SecureSessionStore.setBiometricEnabledForAccount(
+                        AuthActivity.this,
+                        targetAccount,
+                        bioSupported && cbBio.isChecked()
+                );
+                Toast.makeText(
+                        AuthActivity.this,
+                        isEn ? "Saved personal 6-digit Quick PIN." : "Đã lưu bảo mật Mã PIN 6 số cho tài khoản " + targetAccount + ".",
+                        Toast.LENGTH_SHORT
+                ).show();
                 navigateToMainWorkspace();
             }
         });
         card.addView(btnSavePin);
 
-        Button btnCancel = createOutlineButton(isEn ? "Sign Out & Choose Another Account" : "Hủy & Đăng nhập tài khoản khác");
+        Button btnCancel = createOutlineButton(isChangingExistingPin
+                ? (isEn ? "← Cancel & Return to Workspace" : "← Hủy & Quay lại Bàn làm việc")
+                : (isEn ? "Sign Out & Choose Another Account" : "Đăng xuất & Chọn tài khoản khác"));
         btnCancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                SecureSessionStore.clearSessionAndPin(AuthActivity.this);
+                if (isChangingExistingPin) {
+                    navigateToMainWorkspace();
+                    return;
+                }
+                SecureSessionStore.signOutKeepUserPin(AuthActivity.this);
                 pendingPinSession = null;
                 currentMode = MODE_LOGIN;
                 rebuildScreenUi();
@@ -633,14 +799,54 @@ public final class AuthActivity extends Activity {
         });
         LinearLayout.LayoutParams lpCancel = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        lpCancel.topMargin = dp(10);
+        lpCancel.topMargin = dp(8);
         card.addView(btnCancel, lpCancel);
 
         parent.addView(card);
     }
 
+    private static final class SimpleSixDigitAdvanceWatcher implements TextWatcher {
+        private final Runnable onReachedSix;
+
+        SimpleSixDigitAdvanceWatcher(Runnable onReachedSix) {
+            this.onReachedSix = onReachedSix;
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+        @Override
+        public void afterTextChanged(Editable s) {
+            if (s != null && s.length() == 6 && onReachedSix != null) {
+                onReachedSix.run();
+            }
+        }
+    }
+
+    private void setActivePinTarget(EditText target, EditText[] allBoxes) {
+        activeKeypadTarget = target;
+        if (allBoxes == null) {
+            return;
+        }
+        for (EditText box : allBoxes) {
+            if (box == null) {
+                continue;
+            }
+            boolean isFocused = (box == target);
+            box.setBackground(roundedBox(
+                    isFocused ? Color.parseColor("#F0FAFC") : Color.parseColor("#F8FAFB"),
+                    10,
+                    isFocused ? COLOR_TEAL : Color.parseColor("#C5D5DC"),
+                    isFocused ? 2 : 1
+            ));
+        }
+    }
+
     // -------------------------------------------------------------------------
-    // MODE 3: Quick Biometric / 6-Digit PIN Unlock Screen
+    // MODE 3: Quick Biometric / Anti-Spy 6-Digit PIN Unlock Screen
     // -------------------------------------------------------------------------
     private void buildQuickUnlockCard(LinearLayout parent, final boolean isEn) {
         final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
@@ -653,18 +859,18 @@ public final class AuthActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(roundedBox(COLOR_CARD, 14, Color.parseColor("#D6E2E8"), 1));
-        card.setPadding(dp(16), dp(16), dp(16), dp(18));
+        card.setPadding(dp(16), dp(15), dp(16), dp(16));
 
         TextView tvWelcome = new TextView(this);
-        tvWelcome.setText(isEn ? "Welcome back," : "Xin chào trở lại,");
+        tvWelcome.setText(isEn ? "Locked Session — Quick Unlock:" : "Phiên bảo mật đang khóa — Mở nhanh:");
         tvWelcome.setTextColor(COLOR_TEXT_MUTED);
-        tvWelcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvWelcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         card.addView(tvWelcome);
 
         TextView tvName = new TextView(this);
-        tvName.setText(sess.fullName);
+        tvName.setText(sess.fullName + " (" + sess.account + ")");
         tvName.setTextColor(COLOR_NAVY);
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         tvName.setTypeface(Typeface.DEFAULT_BOLD);
         tvName.setPadding(0, dp(2), 0, dp(6));
         card.addView(tvName);
@@ -672,14 +878,13 @@ public final class AuthActivity extends Activity {
         TextView tvBadges = new TextView(this);
         String modeTag = sess.offlineDemoMode
                 ? (isEn ? " · [TEST MODE]" : " · [KIỂM THỬ]")
-                : (isEn ? " · [LIVE SERVER]" : " · [MÁY CHỦ THẬT]");
+                : (isEn ? " · [LIVE SERVER]" : " · [TRỰC TUYẾN]");
         tvBadges.setText("👤 " + StaffConfig.getRoleDisplayName(sess.role, isEn)
-                + "\n🏢 " + LegalInfo.buildEntityHeaderBadge(sess.activeEntity) + modeTag
-                + "\n📱 " + SecureSessionStore.getOrCreateDeviceInstallId(this));
+                + "\n🏢 " + LegalInfo.buildEntityHeaderBadge(sess.activeEntity) + modeTag);
         tvBadges.setTextColor(COLOR_TEXT_DARK);
-        tvBadges.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvBadges.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         tvBadges.setBackground(roundedBox(Color.parseColor("#EEF5F8"), 10, Color.parseColor("#CBE0E9"), 1));
-        tvBadges.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tvBadges.setPadding(dp(12), dp(8), dp(12), dp(8));
         card.addView(tvBadges);
 
         boolean canBio = SecureSessionStore.isBiometricEnabled(this)
@@ -691,8 +896,8 @@ public final class AuthActivity extends Activity {
                     COLOR_TEAL
             );
             LinearLayout.LayoutParams lpBioBtn = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-            lpBioBtn.topMargin = dp(14);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+            lpBioBtn.topMargin = dp(12);
             btnBio.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -703,10 +908,13 @@ public final class AuthActivity extends Activity {
         }
 
         card.addView(createFieldLabel(isEn
-                ? "Or enter your 6-Digit Quick PIN:"
-                : "Hoặc nhập Mã PIN 6 số nội bộ:"));
+                ? "Tap your 6-Digit Personal PIN (instant hidden dots ●):"
+                : "Chạm chọn Mã PIN 6 số cá nhân (ẩn tức thì ●):"));
 
-        etUnlockPinField = createSixDigitPinInput("••••••");
+        etUnlockPinField = createAntiSpySixDigitPinInput("○○○○○○");
+        etUnlockPinField.setBackground(roundedBox(Color.parseColor("#F0FAFC"), 10, COLOR_TEAL, 2));
+        activeKeypadTarget = etUnlockPinField;
+
         etUnlockPinField.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -723,42 +931,161 @@ public final class AuthActivity extends Activity {
         });
         card.addView(etUnlockPinField);
 
-        Button btnUnlockPin = createPrimaryButton(
-                isEn ? "🔓 VERIFY 6-DIGIT PIN" : "🔓 XÁC NHẬN MÃ PIN 6 SỐ",
-                COLOR_NAVY
-        );
-        LinearLayout.LayoutParams lpUnl = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
-        lpUnl.topMargin = dp(12);
-        btnUnlockPin.setOnClickListener(new View.OnClickListener() {
+        card.addView(buildSilentAntiPeekKeypad(isEn, new Runnable() {
             @Override
-            public void onClick(View v) {
+            public void run() {
                 String pin = etUnlockPinField != null ? etUnlockPinField.getText().toString().trim() : "";
                 attemptPinUnlock(pin, isEn);
             }
-        });
-        card.addView(btnUnlockPin, lpUnl);
+        }));
+
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpBot = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBot.topMargin = dp(10);
+        bottomRow.setLayoutParams(lpBot);
 
         Button btnSwitchAcc = createOutlineButton(
-                isEn ? "🚪 Sign Out / Switch Staff Account" : "🚪 Đăng xuất / Đổi tài khoản nhân viên"
+                isEn ? "🚪 Switch Account" : "🚪 Đăng xuất (Giữ PIN)"
         );
-        LinearLayout.LayoutParams lpOut = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        lpOut.topMargin = dp(10);
         btnSwitchAcc.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                confirmLogoutDialog(isEn);
+                confirmLogoutPreservingPinDialog(sess.account, isEn);
             }
         });
-        card.addView(btnSwitchAcc, lpOut);
+
+        Button btnForgotPin = createOutlineButton(
+                isEn ? "🔑 Forgot PIN?" : "🔑 Quên Mã PIN?"
+        );
+        btnForgotPin.setTextColor(COLOR_DANGER);
+        btnForgotPin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmResetForgottenPinDialog(sess.account, isEn);
+            }
+        });
+
+        LinearLayout.LayoutParams lpHalfL = new LinearLayout.LayoutParams(0, dp(40), 1.15f);
+        lpHalfL.rightMargin = dp(6);
+        LinearLayout.LayoutParams lpHalfR = new LinearLayout.LayoutParams(0, dp(40), 0.85f);
+        bottomRow.addView(btnSwitchAcc, lpHalfL);
+        bottomRow.addView(btnForgotPin, lpHalfR);
+        card.addView(bottomRow);
 
         parent.addView(card);
     }
 
+    /**
+     * Ban phim so Bao mat Chong Nhin Trom (4x3):
+     * - Khong dung ban phim he thong nen khong bao gio bat bong bong phong to so vua bam.
+     * - Khong hieu ung nhay sang phim (stateListAnimator = null), ngan nguoi ngoi canh nhin theo vung sang.
+     * - Ky tu dua vao o PIN bien thanh dau cham tron dac '●' ngay lap tuc (0ms delay).
+     */
+    private View buildSilentAntiPeekKeypad(final boolean isEn, final Runnable optionalSubmitAction) {
+        LinearLayout padWrap = new LinearLayout(this);
+        padWrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lpWrap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpWrap.topMargin = dp(10);
+        padWrap.setLayoutParams(lpWrap);
+
+        String[][] rows = new String[][]{
+                {"1", "2", "3"},
+                {"4", "5", "6"},
+                {"7", "8", "9"},
+                {"CLR", "0", "DEL"}
+        };
+
+        for (int r = 0; r < rows.length; r++) {
+            LinearLayout rowLayout = new LinearLayout(this);
+            rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lpRow = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (r > 0) {
+                lpRow.topMargin = dp(6);
+            }
+            rowLayout.setLayoutParams(lpRow);
+
+            for (int c = 0; c < 3; c++) {
+                final String keyToken = rows[r][c];
+                Button keyBtn = new Button(this);
+                keyBtn.setAllCaps(false);
+                keyBtn.setSoundEffectsEnabled(false);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    keyBtn.setStateListAnimator(null);
+                }
+
+                if ("CLR".equals(keyToken)) {
+                    keyBtn.setText(isEn ? "Clear" : "Xóa hết");
+                    keyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    keyBtn.setTextColor(COLOR_TEXT_MUTED);
+                    keyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                    keyBtn.setBackground(roundedBox(Color.parseColor("#EEF3F6"), 10, Color.parseColor("#CFDCE2"), 1));
+                } else if ("DEL".equals(keyToken)) {
+                    keyBtn.setText("⌫");
+                    keyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+                    keyBtn.setTextColor(COLOR_NAVY);
+                    keyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                    keyBtn.setBackground(roundedBox(Color.parseColor("#EEF3F6"), 10, Color.parseColor("#CFDCE2"), 1));
+                } else {
+                    keyBtn.setText(keyToken);
+                    keyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+                    keyBtn.setTextColor(COLOR_TEXT_DARK);
+                    keyBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    keyBtn.setBackground(roundedBox(Color.parseColor("#F7FAFC"), 10, Color.parseColor("#CBD8DF"), 1));
+                }
+
+                keyBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        handleSilentPinKeyTap(keyToken, optionalSubmitAction);
+                    }
+                });
+
+                LinearLayout.LayoutParams lpKey = new LinearLayout.LayoutParams(0, dp(43), 1f);
+                if (c < 2) {
+                    lpKey.rightMargin = dp(6);
+                }
+                rowLayout.addView(keyBtn, lpKey);
+            }
+            padWrap.addView(rowLayout);
+        }
+        return padWrap;
+    }
+
+    private void handleSilentPinKeyTap(String keyToken, Runnable optionalSubmitAction) {
+        EditText target = activeKeypadTarget;
+        if (target == null) {
+            return;
+        }
+        Editable ed = target.getText();
+        if (ed == null) {
+            return;
+        }
+        if ("CLR".equals(keyToken)) {
+            target.setText("");
+            return;
+        }
+        if ("DEL".equals(keyToken)) {
+            int len = ed.length();
+            if (len > 0) {
+                ed.delete(len - 1, len);
+            }
+            return;
+        }
+        if (ed.length() < 6) {
+            ed.append(keyToken);
+            if (ed.length() == 6 && optionalSubmitAction != null && target == etUnlockPinField) {
+                // TextWatcher on etUnlockPinField already triggers attemptPinUnlock on length == 6
+            }
+        }
+    }
+
     private void attemptPinUnlock(String pin, boolean isEn) {
         if (!SecureSessionStore.isValidSixDigitPin(pin)) {
-            showBanner(isEn ? "Please enter all 6 digits." : "Vui lòng nhập đủ 6 chữ số Mã PIN.", true);
+            showBanner(isEn ? "Please tap all 6 digits." : "Vui lòng chọn đủ 6 chữ số Mã PIN.", true);
             return;
         }
         if (SecureSessionStore.verifyQuickPin(this, pin)) {
@@ -772,8 +1099,8 @@ public final class AuthActivity extends Activity {
             currentMode = MODE_LOGIN;
             rebuildScreenUi();
             showBanner(isEn
-                    ? "Entered wrong PIN 5 times. Encrypted session wiped — please sign in again."
-                    : "Đã nhập sai PIN quá 5 lần. Phiên mã hóa đã tự xóa bảo vệ — vui lòng đăng nhập lại.", true);
+                    ? "Entered wrong PIN 5 times. Session & PIN cleared — please sign in with password."
+                    : "Đã nhập sai PIN 5 lần. Phiên & PIN đã tự xóa bảo vệ — vui lòng đăng nhập lại bằng mật khẩu.", true);
         } else {
             int rem = SecureSessionStore.getRemainingPinAttempts(this);
             showBanner(isEn
@@ -805,7 +1132,7 @@ public final class AuthActivity extends Activity {
                     @Override
                     public void onBiometricFallbackToPin() {
                         if (etUnlockPinField != null) {
-                            etUnlockPinField.requestFocus();
+                            activeKeypadTarget = etUnlockPinField;
                         }
                     }
                 }
@@ -852,13 +1179,32 @@ public final class AuthActivity extends Activity {
         });
     }
 
-    private void confirmLogoutDialog(final boolean isEn) {
+    private void confirmLogoutPreservingPinDialog(final String account, final boolean isEn) {
         new AlertDialog.Builder(this)
-                .setTitle(isEn ? "Sign Out & Clear Quick PIN?" : "Đăng xuất & Xóa khóa nhanh?")
+                .setTitle(isEn ? "Sign Out / Switch Account?" : "Đăng xuất / Đổi tài khoản?")
                 .setMessage(isEn
-                        ? "This removes the encrypted session token and 6-digit PIN from this phone."
-                        : "Thao tác này sẽ xóa mã phiên làm việc trong AndroidKeyStore và mã PIN 6 số trên điện thoại này.")
+                        ? ("Closes current session for " + account + ". Your personal 6-digit Quick PIN remains saved so you won't need to create it again next time.")
+                        : ("Đóng phiên làm việc hiện tại của " + account + ". Mã PIN 6 số cá nhân vẫn được giữ nguyên trên máy để lần đăng nhập sau vào thẳng Bàn làm việc."))
                 .setPositiveButton(isEn ? "Sign Out" : "Đăng xuất", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        SecureSessionStore.signOutKeepUserPin(AuthActivity.this);
+                        pendingPinSession = null;
+                        currentMode = MODE_LOGIN;
+                        rebuildScreenUi();
+                    }
+                })
+                .setNegativeButton(isEn ? "Cancel" : "Đóng", null)
+                .show();
+    }
+
+    private void confirmResetForgottenPinDialog(final String account, final boolean isEn) {
+        new AlertDialog.Builder(this)
+                .setTitle(isEn ? "Reset Forgotten 6-Digit PIN?" : "Đặt lại Mã PIN 6 số đã quên?")
+                .setMessage(isEn
+                        ? ("Clears the saved PIN for " + account + " and returns to password login so you can set a new 6-digit PIN.")
+                        : ("Xóa Mã PIN 6 số cũ của " + account + " và quay về màn hình đăng nhập mật khẩu để bạn tạo Mã PIN mới."))
+                .setPositiveButton(isEn ? "Reset PIN & Sign In" : "Xóa PIN cũ & Đăng nhập lại", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         SecureSessionStore.clearSessionAndPin(AuthActivity.this);
@@ -878,13 +1224,13 @@ public final class AuthActivity extends Activity {
     }
 
     // -------------------------------------------------------------------------
-    // Server Endpoint Dialog & Banking-Safe Notice Footer
+    // Banking-Safe Notice Footer
     // -------------------------------------------------------------------------
     private void buildFooterNoticeBar(LinearLayout parent, final boolean isEn) {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setGravity(Gravity.CENTER_HORIZONTAL);
-        bar.setPadding(dp(8), dp(16), dp(8), dp(8));
+        bar.setPadding(dp(8), dp(14), dp(8), dp(8));
 
         TextView tvSafe = new TextView(this);
         tvSafe.setGravity(Gravity.CENTER);
@@ -916,85 +1262,36 @@ public final class AuthActivity extends Activity {
         parent.addView(bar);
     }
 
-    private void showRelayServerConfigDialog() {
-        final boolean isEn = StaffConfig.isEnglish(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(6));
-
-        TextView tvHint = new TextView(this);
-        tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        tvHint.setTextColor(COLOR_TEXT_MUTED);
-        tvHint.setText(StaffConfig.isUsingCustomRelayEndpoint(this)
-                ? (isEn ? "Status: Using custom HTTPS Relay endpoint." : "Trạng thái: Đang dùng URL Máy chủ tùy chỉnh.")
-                : (isEn ? "Status: Using pre-embedded XOR An Nguyen WebScript endpoint."
-                : "Trạng thái: Đang dùng sẵn cổng WebScript An Nguyên nhúng bảo mật XOR."));
-        box.addView(tvHint);
-
-        box.addView(createFieldLabel(isEn ? "Custom Relay HTTPS URL (leave blank for default):"
-                : "URL Google Apps Script HTTPS tùy chỉnh (để trống = mặc định An Nguyên):"));
-        final EditText etUrl = createStyledInput("https://...", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        if (StaffConfig.isUsingCustomRelayEndpoint(this)) {
-            etUrl.setText(StaffConfig.getActiveRelayUrl(this));
-        }
-        box.addView(etUrl);
-
-        box.addView(createFieldLabel(isEn ? "Custom Relay Secret Token (optional):"
-                : "Khóa Relay Secret Token (để trống = dùng khóa mặc định nhúng sẵn):"));
-        final EditText etTok = createStyledInput("X-Relay-Token", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(etTok);
-
-        new AlertDialog.Builder(this)
-                .setTitle(isEn ? "Relay & OTA Server Configuration" : "Cấu hình Máy chủ Relay & OTA")
-                .setView(box)
-                .setPositiveButton(isEn ? "Save" : "Lưu cấu hình", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String u = etUrl.getText().toString().trim();
-                        String t = etTok.getText().toString().trim();
-                        if (!u.isEmpty() && !u.startsWith("https://")) {
-                            Toast.makeText(AuthActivity.this,
-                                    isEn ? "URL must start with https://" : "URL bắt buộc bắt đầu bằng https://",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        StaffConfig.saveCustomRelayEndpoint(AuthActivity.this, u, t);
-                        Toast.makeText(AuthActivity.this,
-                                isEn ? "Saved Relay Server settings." : "Đã lưu cấu hình máy chủ Relay.",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNeutralButton(isEn ? "Reset Default" : "Khôi phục mặc định", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        StaffConfig.resetToEmbeddedRelayEndpoint(AuthActivity.this);
-                        Toast.makeText(AuthActivity.this,
-                                isEn ? "Restored embedded An Nguyen endpoint." : "Đã khôi phục cổng WebScript An Nguyên mặc định.",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton(isEn ? "Cancel" : "Đóng", null)
-                .show();
-    }
-
     // -------------------------------------------------------------------------
-    // Reusable UI Widget Builders
+    // Reusable UI Widget Builders (Zero-Flash Password & Anti-Spy PIN Inputs)
     // -------------------------------------------------------------------------
     private TextView createFieldLabel(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(COLOR_TEXT_DARK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(10), 0, dp(4));
+        tv.setPadding(0, dp(9), 0, dp(4));
         return tv;
     }
 
     private EditText createStyledInput(String hint, int inputType) {
         EditText et = new EditText(this);
         et.setHint(hint);
-        et.setInputType(inputType);
+        // QUAN TRONG: Goi setSingleLine(true) TRUOC setInputType de Android khong xoa bo che mat khau!
         et.setSingleLine(true);
+        et.setInputType(inputType);
+        et.setImeOptions(EditorInfo.IME_ACTION_DONE
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            et.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        boolean isSecretField = ((inputType & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0)
+                || ((inputType & InputType.TYPE_NUMBER_VARIATION_PASSWORD) != 0);
+        if (isSecretField) {
+            et.setTransformationMethod(InstantDotTransformationMethod.INSTANCE);
+        }
         et.setTextColor(COLOR_TEXT_DARK);
         et.setHintTextColor(Color.parseColor("#8FA3AD"));
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
@@ -1003,12 +1300,22 @@ public final class AuthActivity extends Activity {
         return et;
     }
 
-    private EditText createSixDigitPinInput(String hint) {
-        EditText et = createStyledInput(hint,
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+    private EditText createAntiSpySixDigitPinInput(String hint) {
+        EditText et = createStyledInput(
+                hint,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        );
+        et.setTransformationMethod(InstantDotTransformationMethod.INSTANCE);
         et.setGravity(Gravity.CENTER);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         et.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            et.setLetterSpacing(0.35f);
+            et.setShowSoftInputOnFocus(false);
+        }
+        et.setLongClickable(false);
+        et.setTextIsSelectable(false);
+        et.setCursorVisible(false);
         et.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
         return et;
     }
@@ -1035,26 +1342,15 @@ public final class AuthActivity extends Activity {
         }
     }
 
-    private Button createMiniDemoFillBtn(String text) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextColor(COLOR_TEAL);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        b.setPadding(dp(6), dp(2), dp(6), dp(2));
-        b.setBackground(roundedBox(Color.parseColor("#E9F5F7"), 8, Color.parseColor("#9FD3DC"), 1));
-        return b;
-    }
-
     private Button createPrimaryButton(String text, int bgColor) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.3f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setMinimumHeight(dp(46));
-        b.setMinHeight(dp(46));
+        b.setMinimumHeight(dp(45));
+        b.setMinHeight(dp(45));
         b.setBackground(roundedBox(bgColor, 10, bgColor, 0));
         return b;
     }
@@ -1064,7 +1360,8 @@ public final class AuthActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(COLOR_NAVY);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(roundedBox(Color.WHITE, 10, Color.parseColor("#B8CBD4"), 1));
         return b;
     }

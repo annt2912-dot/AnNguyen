@@ -17,17 +17,17 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 
 /**
- * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.3.0 Official - Build 4):
- * - Quan ly phien ban, nhom vai tro (CSKH/Ky thuat, Ke toan, Quan ly/GD), ngon ngu VI/EN.
- * - Giai ma XOR cho Endpoint Google Apps Script Relay & Secret Token.
- * - Nap khoa cong khai RSA-2048 va xac thuc chuoi ky so OTA chuan ANMAPK1.
+ * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.4.0 Official - Build 6):
+ * - Khoa co dinh 100% cong Google Apps Script Relay, Secret Token (XOR) va khoa RSA-2048 mac dinh.
+ * - Da xoa hoan toan giao dien va API cai dat URL / Token / Khoa RSA OTA tuy chinh.
+ * - Dong bo toan dien chi so KPI AdminPortal, Ngan hang ACB 359061018, Dung thu 03 gio & PIN theo User.
  */
 public final class StaffConfig {
 
     public static final String APP_PACKAGE_ID = "com.annguyen.staff";
-    public static final int APP_VERSION_CODE = 4;
-    public static final String APP_SEMVER = "1.3.0";
-    public static final String APP_VERSION_NAME = "1.3.0";
+    public static final int APP_VERSION_CODE = 6;
+    public static final String APP_SEMVER = "1.4.0";
+    public static final String APP_VERSION_NAME = "1.4.0";
 
     public static final String OTA_RELEASE_CHANNEL = "Staff_Apk_Releases";
     public static final String OTA_SIGNATURE_PREFIX = "ANMAPK1";
@@ -42,9 +42,9 @@ public final class StaffConfig {
 
     private static final String PREF_CONFIG_FILE = "annguyen_staff_endpoint_cfg";
     private static final String KEY_APP_LANG = "app_lang";
-    private static final String KEY_CUSTOM_RELAY_URL = "custom_relay_url";
-    private static final String KEY_CUSTOM_RELAY_TOKEN = "custom_relay_token";
-    private static final String KEY_CUSTOM_RSA_PUB = "custom_rsa_pub_key";
+    private static final String LEGACY_KEY_CUSTOM_RELAY_URL = "custom_relay_url";
+    private static final String LEGACY_KEY_CUSTOM_RELAY_TOKEN = "custom_relay_token";
+    private static final String LEGACY_KEY_CUSTOM_RSA_PUB = "custom_rsa_pub_key";
 
     private static final String DEFAULT_EMBEDDED_RSA_PUBLIC_KEY =
             "<RSAKeyValue><Modulus>oF97rKvcPVdYvHahksCbM/0YjeXwuVHsghq8Ii4b6WLGhwLRMnV2p5LbJgsGBYvq9NF6V6u8r3NEAyuA/yPRGnMDYYnJlJaYNPimiZJUaXskX/vMZR+cBxA3SZUnAuf72MacQkX4Pqit1ezl12qum0aRhK5gnadcB9up9/D2xPbMpoJrymZ1zU6X4jtANkmqKlBlafsk41JVLRKH9HCzSZrQUs3P2+zMzHfvBfBjMEBsPrgIZQmhzFcPykjdwlRWilIzq2TRR7VpjV8GbHjlU1Xc/yIhE5yLrmp7V21L5UJDViRabK01tiEn+fBnF6xOf4CG4l6mdU2RdR/GjQ0uUw==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
@@ -76,13 +76,26 @@ public final class StaffConfig {
             0x82, 0x18, 0xFD
     };
 
-    private static final String RETIRED_TOKEN_V1_SHA256 =
-            "578D6CD1D6DB1B78144B3B9E2CF829CC85CDBAD4F81E2B7BAFFC7E0142A75967";
-
     private StaffConfig() {}
 
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(PREF_CONFIG_FILE, Context.MODE_PRIVATE);
+    }
+
+    public static void purgeLegacyCustomOverrides(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        SharedPreferences sp = prefs(ctx);
+        if (sp.contains(LEGACY_KEY_CUSTOM_RELAY_URL)
+                || sp.contains(LEGACY_KEY_CUSTOM_RELAY_TOKEN)
+                || sp.contains(LEGACY_KEY_CUSTOM_RSA_PUB)) {
+            sp.edit()
+                    .remove(LEGACY_KEY_CUSTOM_RELAY_URL)
+                    .remove(LEGACY_KEY_CUSTOM_RELAY_TOKEN)
+                    .remove(LEGACY_KEY_CUSTOM_RSA_PUB)
+                    .apply();
+        }
     }
 
     public static String normalizeRole(String raw) {
@@ -90,7 +103,8 @@ public final class StaffConfig {
             return ROLE_STAFF_TECH_CS;
         }
         String u = raw.trim().toUpperCase(Locale.US);
-        if (ROLE_MANAGER_ADMIN.equals(u) || "ADMIN".equals(u) || "MANAGER".equals(u) || "DIRECTOR".equals(u)) {
+        if (ROLE_MANAGER_ADMIN.equals(u) || "ADMIN".equals(u) || "ROOT_ADMIN".equals(u)
+                || "SUB_ADMIN".equals(u) || "MANAGER".equals(u) || "DIRECTOR".equals(u)) {
             return ROLE_MANAGER_ADMIN;
         }
         if (ROLE_ACCOUNTANT.equals(u) || "KE_TOAN".equals(u) || "FINANCE".equals(u)) {
@@ -152,66 +166,18 @@ public final class StaffConfig {
         return decodeXorArray(EMBEDDED_TOKEN_XOR);
     }
 
-    public static boolean isUsingCustomRelayEndpoint(Context ctx) {
-        String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_URL, "");
-        return custom != null && custom.trim().startsWith("https://");
-    }
-
     public static String getActiveRelayUrl(Context ctx) {
-        String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_URL, "");
-        if (custom != null && custom.trim().startsWith("https://")) {
-            return custom.trim();
-        }
+        purgeLegacyCustomOverrides(ctx);
         return getDefaultRelayUrl();
     }
 
     public static String getActiveRelayToken(Context ctx) {
-        String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_TOKEN, "");
-        if (custom != null && !custom.trim().isEmpty()) {
-            String trimmed = custom.trim();
-            if (!RETIRED_TOKEN_V1_SHA256.equals(sha256HexUpper(trimmed.getBytes(StandardCharsets.UTF_8)))) {
-                return trimmed;
-            }
-            prefs(ctx).edit().remove(KEY_CUSTOM_RELAY_TOKEN).apply();
-        }
+        purgeLegacyCustomOverrides(ctx);
         return getDefaultRelayToken();
     }
 
-    public static void saveCustomRelayEndpoint(Context ctx, String httpsUrl, String relayToken) {
-        SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (httpsUrl == null || httpsUrl.trim().isEmpty()) {
-            ed.remove(KEY_CUSTOM_RELAY_URL);
-        } else {
-            ed.putString(KEY_CUSTOM_RELAY_URL, httpsUrl.trim());
-        }
-        if (relayToken == null || relayToken.trim().isEmpty()) {
-            ed.remove(KEY_CUSTOM_RELAY_TOKEN);
-        } else {
-            ed.putString(KEY_CUSTOM_RELAY_TOKEN, relayToken.trim());
-        }
-        ed.apply();
-    }
-
-    public static void resetToEmbeddedRelayEndpoint(Context ctx) {
-        prefs(ctx).edit()
-                .remove(KEY_CUSTOM_RELAY_URL)
-                .remove(KEY_CUSTOM_RELAY_TOKEN)
-                .apply();
-    }
-
-    public static void saveCustomRsaPublicKey(Context ctx, String xmlOrPemKey) {
-        if (xmlOrPemKey == null || xmlOrPemKey.trim().isEmpty()) {
-            prefs(ctx).edit().remove(KEY_CUSTOM_RSA_PUB).apply();
-        } else {
-            prefs(ctx).edit().putString(KEY_CUSTOM_RSA_PUB, xmlOrPemKey.trim()).apply();
-        }
-    }
-
     public static String getConfiguredRsaPublicKeyRaw(Context ctx) {
-        String custom = prefs(ctx).getString(KEY_CUSTOM_RSA_PUB, "");
-        if (custom != null && !custom.trim().isEmpty()) {
-            return custom.trim();
-        }
+        purgeLegacyCustomOverrides(ctx);
         return DEFAULT_EMBEDDED_RSA_PUBLIC_KEY;
     }
 

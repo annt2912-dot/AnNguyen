@@ -670,8 +670,8 @@ public final class CsTechLookupActivity extends Activity {
                 "Pending · Pay (" + openWait + ")",
                 "Escalated (" + escalated + ")",
                 "PC Swap (" + replacePc + ")",
-                "Trials (" + trials + ")",
-                "Batches (" + batches + " · " + remSeats + " left)",
+                "03h Trials (" + trials + ")",
+                "Batches (" + (currentSnapshot != null ? currentSnapshot.batchSeatsSummary : "0/0") + " · " + remSeats + " left)",
                 "Warranty (" + warranties + ")"
         }
                 : new String[]{
@@ -679,8 +679,8 @@ public final class CsTechLookupActivity extends Activity {
                 "Chờ xử lý (" + openWait + ")",
                 "Trình QL (" + escalated + ")",
                 "Đổi PC (" + replacePc + ")",
-                "Dùng thử (" + trials + ")",
-                "HĐ Lô (" + batches + " · còn " + remSeats + ")",
+                "Dùng thử 03h (" + trials + ")",
+                "HĐ Lô (" + (currentSnapshot != null ? currentSnapshot.batchSeatsSummary : "0/0") + " · còn " + remSeats + ")",
                 "BH Serial (" + warranties + ")"
         };
 
@@ -916,14 +916,15 @@ public final class CsTechLookupActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView tvId = new TextView(this);
-        tvId.setText(tr.trialId + " · " + (isEn ? ("Trial #" + tr.trialCount) : ("Dùng thử lần " + tr.trialCount)));
+        tvId.setText(tr.trialId + (tr.pcName.isEmpty() ? "" : (" · PC: " + tr.pcName)));
         tvId.setTextColor(COLOR_TEAL);
         tvId.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
         tvId.setTypeface(Typeface.DEFAULT_BOLD);
         topRow.addView(tvId, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        String tone = tr.daysRemaining < 0 ? StaffModels.STATUS_REJECTED
-                : (tr.daysRemaining <= 5 ? StaffModels.STATUS_WAITING_PAYMENT : StaffModels.STATUS_APPROVED);
+        String tone = ("EXPIRED".equals(tr.status) || tr.remainingMin == 0 || (tr.remainingMin < 0 && tr.daysRemaining < 0))
+                ? StaffModels.STATUS_REJECTED
+                : ((tr.remainingMin > 0 && tr.remainingMin <= 45) ? StaffModels.STATUS_WAITING_PAYMENT : StaffModels.STATUS_APPROVED);
         topRow.addView(createStatusBadgeView(tone, tr.getStatusBadge(isEn)));
         card.addView(topRow);
 
@@ -1078,6 +1079,7 @@ public final class CsTechLookupActivity extends Activity {
             bg = Color.parseColor("#F4F3FF");
             border = Color.parseColor("#C4B5FD");
         } else if (StaffModels.STATUS_REJECTED.equals(statusKey)
+                || StaffModels.STATUS_REVOKED.equals(statusKey)
                 || StaffModels.STATUS_REVOKED_REPLACED.equals(statusKey)) {
             fg = COLOR_DANGER;
             bg = Color.parseColor("#FEE4E2");
@@ -1393,8 +1395,9 @@ public final class CsTechLookupActivity extends Activity {
                 + (isEn ? "• Clinic / Doctor: " : "• Phòng khám / Bác sĩ: ") + tr.customerName + "\n"
                 + (isEn ? "• Device Code: " : "• Mã máy: ") + tr.deviceCode + "\n"
                 + (isEn ? "• Trial Tier: " : "• Gói trải nghiệm: ") + StaffModels.getTierDisplayName(tr.tier, isEn) + "\n"
-                + (isEn ? "• Period: " : "• Thời hạn: ") + tr.startedAt + " -> " + tr.expiresAt
-                + " (" + (isEn ? "Trial #" : "Lần ") + tr.trialCount + ")\n"
+                + (tr.pcName.isEmpty() ? "" : ("• PC: " + tr.pcName + "\n"))
+                + (isEn ? "• 03h Window: " : "• Khung 03 giờ: ") + tr.startedAt + " -> " + tr.expiresAt
+                + (tr.remainingMin >= 0 ? (isEn ? (" (" + tr.remainingMin + "/180 min left)") : (" (Còn " + tr.remainingMin + "/180 phút)")) : "") + "\n"
                 + (tr.contactPhone.isEmpty() ? "" : ("• SĐT: " + tr.contactPhone + "\n"))
                 + (tr.note.isEmpty() ? "" : ("• Ghi chú: " + tr.note));
 
@@ -1409,7 +1412,7 @@ public final class CsTechLookupActivity extends Activity {
                 + "Hotline hỗ trợ: " + LegalInfo.AN_HOTLINE + " — Trân trọng cảm ơn!";
 
         new AlertDialog.Builder(this)
-                .setTitle(isEn ? "⏳ 30-Day Clinical Trial Record" : "⏳ Hồ sơ Dùng thử Bảng Thị Lực Số")
+                .setTitle(isEn ? "⏱️ 03-Hour Hardware Trial Record" : "⏱️ Hồ sơ Dùng thử Phần cứng 03 Giờ")
                 .setMessage(summary)
                 .setPositiveButton(isEn ? "📨 Convert / Escalate" : "📨 Lập phiếu / Trình QL",
                         new DialogInterface.OnClickListener() {

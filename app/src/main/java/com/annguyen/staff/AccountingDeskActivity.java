@@ -633,6 +633,27 @@ public final class AccountingDeskActivity extends Activity {
         String qLower = currentSearchQuery == null ? "" : currentSearchQuery.toLowerCase(Locale.getDefault()).trim();
 
         if (activeTab == TAB_BANK_UNMATCHED || activeTab == TAB_BANK_ALL) {
+            TextView tvAcbFourStateBanner = new TextView(this);
+            tvAcbFourStateBanner.setTextColor(COLOR_NAVY);
+            tvAcbFourStateBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tvAcbFourStateBanner.setBackground(roundedBox(Color.parseColor("#EDF7F9"), 10, Color.parseColor("#A7D8E2"), 1));
+            tvAcbFourStateBanner.setPadding(dp(11), dp(8), dp(11), dp(8));
+            int unmPure = Math.max(0, currentAccSnap.unmatchedBankCount - currentAccSnap.partialBankCount);
+            tvAcbFourStateBanner.setText(isEn
+                    ? ("🏦 ACB / MB 4-State Sync:  ✅ Auto 24/7: " + currentAccSnap.autoActivatedBankCount
+                       + "  |  ⏳ Wait PIN: " + currentAccSnap.waitPinBankCount
+                       + "\n⚠ Partial: " + currentAccSnap.partialBankCount
+                       + "  |  ❓ Unmatched: " + unmPure
+                       + "  |  ✓ Manual: " + currentAccSnap.manualMatchedBankCount)
+                    : ("🏦 Đối soát ACB / MB:  ✅ Tự kích 24/7: " + currentAccSnap.autoActivatedBankCount
+                       + "  |  ⏳ Đủ tiền chờ PIN: " + currentAccSnap.waitPinBankCount
+                       + "\n⚠ Thiếu tiền: " + currentAccSnap.partialBankCount
+                       + "  |  ❓ Chưa rõ mã máy: " + unmPure
+                       + "  |  ✓ Khớp tay: " + currentAccSnap.manualMatchedBankCount));
+            LinearLayout.LayoutParams lpAcbB = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpAcbB.bottomMargin = dp(8);
+            tabActionToolbar.addView(tvAcbFourStateBanner, lpAcbB);
             boolean onlyActionable = (activeTab == TAB_BANK_UNMATCHED);
             List<StaffModels.BankTransactionItem> matched = new ArrayList<StaffModels.BankTransactionItem>();
             for (StaffModels.BankTransactionItem tx : currentAccSnap.bankTransactions) {
@@ -836,17 +857,22 @@ public final class AccountingDeskActivity extends Activity {
         tvBank.setTypeface(Typeface.DEFAULT_BOLD);
         topRow.addView(tvBank, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        boolean isWaitPin = StaffModels.BANK_MATCH_WAIT_PIN.equals(tx.matchStatus);
         int badgeBg = needAct ? Color.parseColor("#FEE4E2")
+                : (isWaitPin ? Color.parseColor("#FEF0C7")
                 : (StaffModels.BANK_MATCH_IGNORED.equals(tx.matchStatus)
-                ? Color.parseColor("#F2F4F7") : Color.parseColor("#DCFAE6"));
+                ? Color.parseColor("#F2F4F7") : Color.parseColor("#DCFAE6")));
         int badgeFg = needAct ? COLOR_DANGER
+                : (isWaitPin ? COLOR_WARN
                 : (StaffModels.BANK_MATCH_IGNORED.equals(tx.matchStatus)
-                ? COLOR_TEXT_MUTED : COLOR_SUCCESS);
+                ? COLOR_TEXT_MUTED : COLOR_SUCCESS));
         topRow.addView(createPillBadge(tx.getStatusBadge(isEn), badgeBg, badgeFg));
         card.addView(topRow);
 
         TextView tvAmount = new TextView(this);
-        tvAmount.setText("+" + StaffModels.formatVnd(tx.amountVnd, isEn));
+        String reqHint = (tx.requiredAmountVnd > 0L && tx.isActionRequired()) ? (" / " + StaffModels.formatVnd(tx.requiredAmountVnd, isEn)) : "";
+        String tierHint = tx.issuedTier.isEmpty() ? "" : ("  ·  " + tx.issuedTier);
+        tvAmount.setText("+" + StaffModels.formatVnd(tx.amountVnd, isEn) + reqHint + tierHint);
         tvAmount.setTextColor(COLOR_SUCCESS);
         tvAmount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         tvAmount.setTypeface(Typeface.DEFAULT_BOLD);

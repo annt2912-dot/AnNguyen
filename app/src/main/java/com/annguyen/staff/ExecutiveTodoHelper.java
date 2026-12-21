@@ -338,10 +338,10 @@ public final class ExecutiveTodoHelper {
                         StaffModels.TODO_TARGET_CSTECH_TRIALS,
                         activeCsSnap.expiringTrialsCount,
                         0L,
-                        isEn ? (activeCsSnap.expiringTrialsCount + " clinic 30-day trial(s) expiring/expired")
-                                : (activeCsSnap.expiringTrialsCount + " máy dùng thử 30 ngày sắp hết hạn / cần tư vấn chốt gói"),
+                        isEn ? (activeCsSnap.expiringTrialsCount + " 03-hour hardware trial(s) ended / nearing 180m limit")
+                                : (activeCsSnap.expiringTrialsCount + " máy dùng thử 03 giờ sắp hết / đã hết phút cần tư vấn chốt gói"),
                         isEn ? "Tap to follow up with doctor on BASIC / PRO1 / PRO2 activation."
-                                : "Chạm để liên hệ bác sĩ hỗ trợ lên gói thương mại hoặc xin gia hạn lần 2.",
+                                : "Chạm để liên hệ phòng khám hỗ trợ kích hoạt gói BASIC / PRO1 / PRO2 chính thức.",
                         "",
                         ""
                 ));
