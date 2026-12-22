@@ -160,6 +160,7 @@ public final class CsTechLookupActivity extends Activity {
             );
         }
 
+        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, StaffConfig.isEnglish(this));
         StaffModels.CsTechWorkspaceSnapshot cached =
                 RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
         if (cached != null && cached.ok) {

@@ -25,9 +25,9 @@ import java.util.Locale;
 public final class StaffConfig {
 
     public static final String APP_PACKAGE_ID = "com.annguyen.staff";
-    public static final int APP_VERSION_CODE = 7;
-    public static final String APP_SEMVER = "1.5.0";
-    public static final String APP_VERSION_NAME = "1.5.0";
+    public static final int APP_VERSION_CODE = 8;
+    public static final String APP_SEMVER = "1.6.0";
+    public static final String APP_VERSION_NAME = "1.6.0";
 
     public static final String OTA_RELEASE_CHANNEL = "Staff_Apk_Releases";
     public static final String OTA_SIGNATURE_PREFIX = "ANMAPK1";

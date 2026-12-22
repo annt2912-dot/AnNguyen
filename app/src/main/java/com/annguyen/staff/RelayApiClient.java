@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -558,6 +559,297 @@ public final class RelayApiClient {
     // =========================================================================
     // Stage 2.1 API 1: CSKH & Technical Workspace Snapshot + Session RAM Cache
     // =========================================================================
+    public static final class DeltaSyncReport {
+        public final boolean ok;
+        public final boolean sessionRevoked;
+        public final boolean dataChanged;
+        public final int flushedOutboxCount;
+        public final int remainingOutboxCount;
+        public final String summaryMessage;
+
+        public DeltaSyncReport(
+                boolean ok,
+                boolean sessionRevoked,
+                boolean dataChanged,
+                int flushedOutboxCount,
+                int remainingOutboxCount,
+                String summaryMessage) {
+            this.ok = ok;
+            this.sessionRevoked = sessionRevoked;
+            this.dataChanged = dataChanged;
+            this.flushedOutboxCount = flushedOutboxCount;
+            this.remainingOutboxCount = remainingOutboxCount;
+            this.summaryMessage = summaryMessage == null ? "" : summaryMessage;
+        }
+    }
+
+    public static synchronized void hydrateMemoryCachesFromLocalDisk(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            boolean isEn) {
+        if (ctx == null || session == null) {
+            return;
+        }
+        LocalSyncStore store = LocalSyncStore.getInstance(ctx);
+        String acc = session.account;
+        String ent = session.activeEntity;
+
+        if (sDualExecCache == null) {
+            LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
+            if (rec != null && rec.payloadJson != null) {
+                StaffModels.EntityFinancialSummary an = StaffModels.EntityFinancialSummary.fromJson(
+                        rec.payloadJson.optJSONObject("anNguyen"), LegalInfo.ENTITY_CODE_AN_NGUYEN);
+                StaffModels.EntityFinancialSummary nt = StaffModels.EntityFinancialSummary.fromJson(
+                        rec.payloadJson.optJSONObject("namThanh"), LegalInfo.ENTITY_CODE_NAM_THANH);
+                sDualExecCache = new StaffModels.DualEntityExecutiveSnapshot(
+                        true, false, false, rec.updatedHm, rec.updatedEpochMs,
+                        isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy.",
+                        an, nt
+                );
+            }
+        }
+
+        if (!sWorkspaceCache.containsKey(ent)) {
+            LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.scopeCsTech(ent));
+            if (rec != null && rec.payloadJson != null) {
+                sWorkspaceCache.put(ent, parseCsTechSnapshotFromJson(
+                        rec.payloadJson, ent, rec.updatedHm, rec.updatedEpochMs,
+                        isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy."
+                ));
+            }
+        }
+
+        if (!sAccountingCache.containsKey(ent)) {
+            LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.scopeAccounting(ent));
+            if (rec != null && rec.payloadJson != null) {
+                sAccountingCache.put(ent, parseAccountingSnapshotFromJson(
+                        rec.payloadJson, ent, rec.updatedHm, rec.updatedEpochMs,
+                        isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy."
+                ));
+            }
+        }
+    }
+
+    private static StaffModels.CsTechWorkspaceSnapshot parseCsTechSnapshotFromJson(
+            JSONObject resp, String ent, String hm, long epochMs, String msg) {
+        return new StaffModels.CsTechWorkspaceSnapshot(
+                true, false, false, ent, hm, epochMs, msg,
+                StaffModels.parseLicenseRequestsArray(resp.optJSONArray("requestsQueue")),
+                StaffModels.parseTrialRegistryArray(resp.optJSONArray("trialRegistry")),
+                StaffModels.parseBatchContractsArray(resp.optJSONArray("batchContracts")),
+                StaffModels.parseEquipmentWarrantiesArray(resp.optJSONArray("equipmentWarranties"))
+        );
+    }
+
+    private static StaffModels.AccountingWorkspaceSnapshot parseAccountingSnapshotFromJson(
+            JSONObject resp, String ent, String hm, long epochMs, String msg) {
+        return new StaffModels.AccountingWorkspaceSnapshot(
+                true, false, false, ent, hm, epochMs, msg,
+                StaffModels.parseBankTransactionsArray(resp.optJSONArray("bankTransactions")),
+                StaffModels.parseTaxLedgerKctArray(resp.optJSONArray("taxLedgerKct")),
+                StaffModels.parseEinvoiceDraftsArray(resp.optJSONArray("einvoiceDrafts")),
+                StaffModels.parseContractReceivablesArray(resp.optJSONArray("contractReceivables")),
+                StaffModels.parseRevokedKeysArray(resp.optJSONArray("revokedKeys"))
+        );
+    }
+
+    private static void harvestTaxProfilesToLocalCache(LocalSyncStore store, StaffModels.CsTechWorkspaceSnapshot snap) {
+        if (store == null || snap == null) {
+            return;
+        }
+        for (StaffModels.LicenseRequestItem r : snap.requests) {
+            if (!r.taxId.isEmpty() && !r.customerName.isEmpty()) {
+                store.cacheRawTaxDirectoryEntry("", r.taxId, r.customerName, "", "", "ACTIVE");
+            }
+        }
+        for (StaffModels.BatchContractItem b : snap.batches) {
+            if (!b.taxId.isEmpty() && !b.customerName.isEmpty()) {
+                store.cacheRawTaxDirectoryEntry("", b.taxId, b.customerName, "", "", "ACTIVE");
+            }
+        }
+    }
+
+    private static String computeCanonicalCsTechHash(JSONObject resp) {
+        String raw = String.valueOf(resp.optJSONArray("requestsQueue"))
+                + "|" + String.valueOf(resp.optJSONArray("trialRegistry"))
+                + "|" + String.valueOf(resp.optJSONArray("batchContracts"))
+                + "|" + String.valueOf(resp.optJSONArray("equipmentWarranties"));
+        return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String computeCanonicalAccountingHash(JSONObject resp) {
+        String raw = String.valueOf(resp.optJSONArray("bankTransactions"))
+                + "|" + String.valueOf(resp.optJSONArray("taxLedgerKct"))
+                + "|" + String.valueOf(resp.optJSONArray("einvoiceDrafts"))
+                + "|" + String.valueOf(resp.optJSONArray("contractReceivables"))
+                + "|" + String.valueOf(resp.optJSONArray("revokedKeys"));
+        return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String computeCanonicalExecHash(JSONObject resp) {
+        String raw = String.valueOf(resp.optJSONObject("anNguyen"))
+                + "|" + String.valueOf(resp.optJSONObject("namThanh"));
+        return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static DeltaSyncReport runSmartOutboxAndDeltaSync(
+            Context ctx,
+            SecureSessionStore.StaffSession session,
+            boolean forceCheck,
+            boolean isEn) {
+        if (ctx == null || session == null) {
+            return new DeltaSyncReport(false, false, false, 0, 0, "");
+        }
+        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);
+        if (session.offlineDemoMode) {
+            return new DeltaSyncReport(true, false, false, 0, 0,
+                    isEn ? "Internal Test Mode active." : "Đang ở chế độ Kiểm thử Nội bộ.");
+        }
+
+        LocalSyncStore store = LocalSyncStore.getInstance(ctx);
+        String acc = session.account;
+        String ent = session.activeEntity;
+
+        List<LocalSyncStore.OutboxEntry> pendingList = store.listPendingOutbox(acc);
+        int flushed = 0;
+        for (LocalSyncStore.OutboxEntry entry : pendingList) {
+            try {
+                JSONObject req = new JSONObject(entry.payloadJson.toString());
+                req.put("action", entry.actionType);
+                attachSessionContext(ctx, req, session, entry.entityCode);
+                if (!entry.attachmentBlobName.isEmpty()) {
+                    req.put("fileBase64", store.readOutboxEncryptedBlobBase64(ctx, entry.attachmentBlobName));
+                }
+                int timeout = LocalSyncStore.OUTBOX_UPLOAD_VOUCHER.equals(entry.actionType)
+                        ? UPLOAD_READ_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS;
+                JSONObject resp = postJsonToRelayWithTimeout(ctx, req, timeout);
+                if (isRevokedResponse(resp)) {
+                    store.wipeAccountVault(ctx, acc);
+                    invalidateAllWorkspaceCaches();
+                    return new DeltaSyncReport(false, true, false, flushed, 0,
+                            resp.optString("message", isEn ? "Session revoked." : "Phiên đã bị thu hồi."));
+                }
+                if (resp.optBoolean("ok", false)
+                        || "DUPLICATE_IDEMPOTENCY".equalsIgnoreCase(resp.optString("code"))) {
+                    store.removeOutboxEntry(ctx, entry);
+                    flushed++;
+                } else {
+                    store.markOutboxRetryFailed(entry.rowId, resp.optString("message", "Server rejected"));
+                }
+            } catch (IOException | JSONException | GeneralSecurityException ex) {
+                store.markOutboxRetryFailed(entry.rowId, ex.getMessage());
+                break;
+            }
+        }
+
+        boolean needCs = StaffConfig.ROLE_STAFF_TECH_CS.equals(session.role)
+                || StaffConfig.ROLE_MANAGER_ADMIN.equals(session.role);
+        boolean needAcc = StaffConfig.ROLE_ACCOUNTANT.equals(session.role)
+                || StaffConfig.ROLE_MANAGER_ADMIN.equals(session.role);
+
+        String localExecHash = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
+        String localCsHash = needCs ? store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent)) : "";
+        String localAccHash = needAcc ? store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent)) : "";
+
+        boolean execDiff = localExecHash.isEmpty() || flushed > 0;
+        boolean csDiff = needCs && (localCsHash.isEmpty() || flushed > 0);
+        boolean accDiff = needAcc && (localAccHash.isEmpty() || flushed > 0);
+
+        try {
+            JSONObject checkReq = new JSONObject();
+            checkReq.put("action", "staff_sync_check");
+            attachSessionContext(ctx, checkReq, session, ent);
+            JSONObject known = new JSONObject();
+            known.put("execDual", localExecHash);
+            known.put("csTech", localCsHash);
+            known.put("accounting", localAccHash);
+            checkReq.put("knownHashes", known);
+
+            JSONObject checkResp = postJsonToRelay(ctx, checkReq);
+            if (isRevokedResponse(checkResp)) {
+                store.wipeAccountVault(ctx, acc);
+                invalidateAllWorkspaceCaches();
+                return new DeltaSyncReport(false, true, false, flushed, 0,
+                        checkResp.optString("message", ""));
+            }
+            if (checkResp.optBoolean("ok", false)) {
+                JSONObject digests = checkResp.optJSONObject("syncDigests");
+                if (digests != null) {
+                    String srvExec = digests.optString("execDual", "");
+                    String srvCs = digests.optString("csTech", "");
+                    String srvAcc = digests.optString("accounting", "");
+                    execDiff = !srvExec.isEmpty() && !srvExec.equalsIgnoreCase(localExecHash);
+                    csDiff = needCs && !srvCs.isEmpty() && !srvCs.equalsIgnoreCase(localCsHash);
+                    accDiff = needAcc && !srvAcc.isEmpty() && !srvAcc.equalsIgnoreCase(localAccHash);
+                }
+            } else if (isStage4ActionPendingOnServer(
+                    checkResp.optString("code"), checkResp.optString("message"))) {
+                execDiff = forceCheck || localExecHash.isEmpty();
+                csDiff = needCs && (forceCheck || localCsHash.isEmpty());
+                accDiff = needAcc && (forceCheck || localAccHash.isEmpty());
+            }
+        } catch (IOException | JSONException netEx) {
+            int rem = store.getPendingOutboxCount(acc);
+            return new DeltaSyncReport(false, false, false, flushed, rem,
+                    isEn ? "Offline: displaying local encrypted data."
+                            : "Đang ngoại tuyến: hiển thị dữ liệu mã hóa lưu trên điện thoại.");
+        }
+
+        boolean anyChanged = false;
+        if (execDiff) {
+            String before = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
+            StaffModels.DualEntityExecutiveSnapshot s = fetchDualEntityExecutiveSnapshot(ctx, session, true, isEn);
+            if (s.sessionRevoked) {
+                return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
+            }
+            String after = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
+            anyChanged |= !before.equalsIgnoreCase(after);
+        } else {
+            store.touchSnapshotVerifiedNow(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
+        }
+
+        if (csDiff) {
+            String before = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent));
+            StaffModels.CsTechWorkspaceSnapshot s = fetchCsTechWorkspace(ctx, session, ent, true, isEn);
+            if (s.sessionRevoked) {
+                return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
+            }
+            String after = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent));
+            anyChanged |= !before.equalsIgnoreCase(after);
+        } else if (needCs) {
+            store.touchSnapshotVerifiedNow(acc, LocalSyncStore.scopeCsTech(ent));
+        }
+
+        if (accDiff) {
+            String before = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent));
+            StaffModels.AccountingWorkspaceSnapshot s = fetchAccountingWorkspace(ctx, session, ent, true, isEn);
+            if (s.sessionRevoked) {
+                return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
+            }
+            String after = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent));
+            anyChanged |= !before.equalsIgnoreCase(after);
+        } else if (needAcc) {
+            store.touchSnapshotVerifiedNow(acc, LocalSyncStore.scopeAccounting(ent));
+        }
+
+        int rem = store.getPendingOutboxCount(acc);
+        String msg;
+        if (flushed > 0 && anyChanged) {
+            msg = isEn ? ("Synced " + flushed + " queued item(s) & pulled new server changes.")
+                    : ("Đã đồng bộ " + flushed + " mục chờ ngoại tuyến & cập nhật thay đổi mới từ máy chủ.");
+        } else if (flushed > 0) {
+            msg = isEn ? ("Synced " + flushed + " queued offline item(s) to server.")
+                    : ("Đã đẩy thành công " + flushed + " mục chờ ngoại tuyến lên máy chủ.");
+        } else if (anyChanged) {
+            msg = isEn ? "Server changes detected — local vault updated."
+                    : "Phát hiện thay đổi trên máy chủ — đã cập nhật dữ liệu mới.";
+        } else {
+            msg = isEn ? "Local data already matches server (0 KB redownloaded)."
+                    : "Dữ liệu trên điện thoại đã khớp máy chủ (không phải tải lại).";
+        }
+        return new DeltaSyncReport(true, false, anyChanged, flushed, rem, msg);
+    }
+
     public static synchronized void invalidateCsTechCache() {
         sWorkspaceCache.clear();
         sDualExecCache = null;
@@ -612,6 +904,8 @@ public final class RelayApiClient {
                 ? LegalInfo.normalizeEntityCode(entityOverride)
                 : (session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN);
 
+        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);
+
         if (!forceRefresh) {
             StaffModels.CsTechWorkspaceSnapshot cached = getCachedCsTechSnapshot(targetEntity);
             if (cached != null && (System.currentTimeMillis() - cached.fetchedEpochMs) < SNAPSHOT_SOFT_CACHE_TTL_MS) {
@@ -627,10 +921,24 @@ public final class RelayApiClient {
 
         try {
             JSONObject req = new JSONObject();
+            LocalSyncStore csStore = LocalSyncStore.getInstance(ctx);
+            String csScope = LocalSyncStore.scopeCsTech(targetEntity);
+            String csAcc = session != null ? session.account : "";
+            String csKnownHash = csStore.getStoredSnapshotHash(csAcc, csScope);
             req.put("action", "staff_cstech_snapshot");
             attachSessionContext(ctx, req, session, targetEntity);
+            if (!csKnownHash.isEmpty()) {
+                req.put("knownHash", csKnownHash);
+            }
 
             JSONObject resp = postJsonToRelay(ctx, req);
+            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {
+                csStore.touchSnapshotVerifiedNow(csAcc, csScope);
+                StaffModels.CsTechWorkspaceSnapshot unmod = getCachedCsTechSnapshot(targetEntity);
+                if (unmod != null) {
+                    return unmod;
+                }
+            }
             if (isRevokedResponse(resp)) {
                 return new StaffModels.CsTechWorkspaceSnapshot(
                         false,
@@ -693,6 +1001,16 @@ public final class RelayApiClient {
                     batches,
                     warranties
             );
+            String csSrvHash = resp.optString("dataHash", "").trim();
+            if (csSrvHash.isEmpty()) {
+                csSrvHash = computeCanonicalCsTechHash(resp);
+            }
+            if (!csSrvHash.equalsIgnoreCase(csKnownHash)) {
+                csStore.saveSnapshot(csAcc, csScope, csSrvHash, resp, liveSnap.fetchedAtHm);
+            } else {
+                csStore.touchSnapshotVerifiedNow(csAcc, csScope);
+            }
+            harvestTaxProfilesToLocalCache(csStore, liveSnap);
             putCachedCsTechSnapshot(liveSnap);
             return liveSnap;
 
@@ -884,15 +1202,37 @@ public final class RelayApiClient {
             return new StaffModels.TicketActionResult(true, false, false, outId, outStatus, msg, updated);
 
         } catch (IOException | JSONException netEx) {
-            return new StaffModels.TicketActionResult(
-                    false,
-                    false,
-                    false,
-                    cleanReqId,
-                    "",
-                    (isEn ? "Network error submitting request: " : "Lỗi mạng khi gửi phiếu: ") + netEx.getMessage(),
-                    null
-            );
+            try {
+                JSONObject qPayload = new JSONObject();
+                qPayload.put("requestId", cleanReqId);
+                qPayload.put("deviceCode", cleanDev);
+                qPayload.put("winId", StaffModels.normalizeNfc(winId));
+                qPayload.put("mbId", StaffModels.normalizeNfc(mbId));
+                qPayload.put("customerName", cleanCust);
+                qPayload.put("taxId", StaffModels.normalizeTaxOrDvqhns(taxId));
+                qPayload.put("customerEmail", StaffModels.normalizeNfc(customerEmail));
+                qPayload.put("customerPhone", StaffModels.normalizeNfc(customerPhone));
+                qPayload.put("requestedTier", StaffModels.normalizeTier(requestedTier));
+                qPayload.put("expiryPolicy", StaffModels.normalizeNfc(expiryPolicy));
+                qPayload.put("requestType", StaffModels.normalizeNfc(requestType));
+                qPayload.put("oldDeviceCode", StaffModels.normalizeDeviceCode(oldDeviceCode));
+                qPayload.put("batchCode", StaffModels.normalizeNfc(batchCode));
+                qPayload.put("customContractVnd", customContractVnd);
+                qPayload.put("escalateToManager", escalateToManager);
+                qPayload.put("staffNote", cleanNote);
+                String idem = LocalSyncStore.getInstance(ctx).enqueueOutboxAction(
+                        ctx, staffActor, entityCode, LocalSyncStore.OUTBOX_SUBMIT_REQUEST, qPayload, "");
+                return new StaffModels.TicketActionResult(
+                        true, false, false,
+                        cleanReqId.isEmpty() ? ("QUEUED-" + idem.substring(5, 11)) : cleanReqId,
+                        escalateToManager ? StaffModels.STATUS_ESCALATED_MANAGER : StaffModels.STATUS_PENDING,
+                        isEn ? "Offline: Saved encrypted request to local Outbox. Will auto-sync when online."
+                                : "Đang mất mạng: Đã mã hóa & lưu phiếu vào Hàng đợi trên máy, tự động gửi ngay khi có sóng.",
+                        null);
+            } catch (GeneralSecurityException | JSONException | IOException qErr) {
+                return new StaffModels.TicketActionResult(false, false, false, cleanReqId, "",
+                        (isEn ? "Network error submitting request: " : "Lỗi mạng khi gửi phiếu: ") + netEx.getMessage(), null);
+            }
         }
     }
 
@@ -981,22 +1321,21 @@ public final class RelayApiClient {
             String st = resp.optString("taxStatus", "ACTIVE");
             String src = resp.optString("source", "Customer_Directory / Registry");
 
-            return new StaffModels.TaxLookupResult(
-                    true,
-                    false,
-                    true,
-                    check.kind,
-                    check.normalizedCode,
-                    compName,
-                    addr,
-                    rep,
-                    st,
-                    src,
-                    isEn ? "Tax ID verified & corporate profile retrieved."
-                            : "Đã xác thực cấu trúc MST và điền thông tin pháp nhân."
+            StaffModels.TaxLookupResult liveTaxRes = new StaffModels.TaxLookupResult(
+                    true, false, true, check.kind, check.normalizedCode,
+                    compName, addr, rep, st, src,
+                    isEn ? "Tax ID verified & corporate profile saved locally."
+                            : "Đã xác thực MST, điền pháp nhân & lưu vào danh bạ cục bộ."
             );
+            LocalSyncStore.getInstance(ctx).cacheTaxProfile(liveTaxRes);
+            return liveTaxRes;
 
         } catch (IOException | JSONException netEx) {
+            StaffModels.TaxLookupResult localTax = LocalSyncStore.getInstance(ctx)
+                    .lookupCachedTaxProfile(check.normalizedCode, isEn);
+            if (localTax != null) {
+                return localTax;
+            }
             return new StaffModels.TaxLookupResult(
                     true,
                     false,
@@ -1155,16 +1494,28 @@ public final class RelayApiClient {
             );
 
         } catch (IOException | JSONException netEx) {
-            return new StaffModels.DriveVoucherUploadResult(
-                    false,
-                    false,
-                    false,
-                    "",
-                    previewFolder,
-                    "",
-                    0L,
-                    (isEn ? "Network error uploading to Drive: " : "Lỗi mạng khi đẩy chứng từ lên Drive: ") + netEx.getMessage()
-            );
+            try {
+                JSONObject qMeta = new JSONObject();
+                qMeta.put("fiscalYear", uploadReq.fiscalYear);
+                qMeta.put("customerName", uploadReq.customerName);
+                qMeta.put("customerTaxId", uploadReq.customerTaxId);
+                qMeta.put("voucherType", uploadReq.voucherType);
+                qMeta.put("relatedCode", uploadReq.relatedCode);
+                qMeta.put("fileName", uploadReq.fileName);
+                qMeta.put("mimeType", uploadReq.mimeType);
+                qMeta.put("rawSizeBytes", uploadReq.rawSizeBytes);
+                qMeta.put("note", uploadReq.note);
+                String idem = LocalSyncStore.getInstance(ctx).enqueueOutboxAction(
+                        ctx, session != null ? session.account : "", uploadReq.entityCode,
+                        LocalSyncStore.OUTBOX_UPLOAD_VOUCHER, qMeta, uploadReq.fileBase64);
+                return new StaffModels.DriveVoucherUploadResult(
+                        true, false, false, "QUEUED:" + idem, previewFolder, "", uploadReq.rawSizeBytes,
+                        isEn ? "Offline: Encrypted voucher in local Outbox. Will auto-upload when back online."
+                                : "Đang mất mạng: Đã mã hóa & lưu ảnh chứng từ vào Hàng đợi trên máy, tự động tải lên Drive ngay khi có sóng.");
+            } catch (GeneralSecurityException | JSONException | IOException qErr) {
+                return new StaffModels.DriveVoucherUploadResult(false, false, false, "", previewFolder, "", 0L,
+                        (isEn ? "Network error uploading to Drive: " : "Lỗi mạng khi đẩy chứng từ lên Drive: ") + netEx.getMessage());
+            }
         }
     }
 
@@ -1705,6 +2056,8 @@ public final class RelayApiClient {
             boolean forceRefresh,
             boolean isEn) {
 
+        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);
+
         if (!forceRefresh) {
             StaffModels.DualEntityExecutiveSnapshot cached = getCachedDualEntitySnapshot();
             if (cached != null && (System.currentTimeMillis() - cached.fetchedAtEpochMs) < SNAPSHOT_SOFT_CACHE_TTL_MS) {
@@ -1721,10 +2074,23 @@ public final class RelayApiClient {
         try {
             String ent = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;
             JSONObject req = new JSONObject();
+            LocalSyncStore exStore = LocalSyncStore.getInstance(ctx);
+            String exAcc = session != null ? session.account : "";
+            String exKnownHash = exStore.getStoredSnapshotHash(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);
             req.put("action", "staff_executive_dual_snapshot");
             attachSessionContext(ctx, req, session, ent);
+            if (!exKnownHash.isEmpty()) {
+                req.put("knownHash", exKnownHash);
+            }
 
             JSONObject resp = postJsonToRelay(ctx, req);
+            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {
+                exStore.touchSnapshotVerifiedNow(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);
+                StaffModels.DualEntityExecutiveSnapshot unmod = getCachedDualEntitySnapshot();
+                if (unmod != null) {
+                    return unmod;
+                }
+            }
             if (isRevokedResponse(resp)) {
                 return new StaffModels.DualEntityExecutiveSnapshot(
                         false,
@@ -1774,10 +2140,23 @@ public final class RelayApiClient {
                     an,
                     nt
             );
+            String exSrvHash = resp.optString("dataHash", "").trim();
+            if (exSrvHash.isEmpty()) {
+                exSrvHash = computeCanonicalExecHash(resp);
+            }
+            if (!exSrvHash.equalsIgnoreCase(exKnownHash)) {
+                exStore.saveSnapshot(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL, exSrvHash, resp, live.fetchedAtHm);
+            } else {
+                exStore.touchSnapshotVerifiedNow(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);
+            }
             putCachedDualEntitySnapshot(live);
             return live;
 
         } catch (IOException | JSONException netEx) {
+            StaffModels.DualEntityExecutiveSnapshot prevExec = getCachedDualEntitySnapshot();
+            if (prevExec != null) {
+                return prevExec;
+            }
             return new StaffModels.DualEntityExecutiveSnapshot(
                     false,
                     false,
@@ -1807,6 +2186,8 @@ public final class RelayApiClient {
                 ? LegalInfo.normalizeEntityCode(entityOverride)
                 : (session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN);
 
+        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);
+
         if (!forceRefresh) {
             StaffModels.AccountingWorkspaceSnapshot cached = getCachedAccountingSnapshot(targetEntity);
             if (cached != null && (System.currentTimeMillis() - cached.fetchedAtEpochMs) < SNAPSHOT_SOFT_CACHE_TTL_MS) {
@@ -1822,10 +2203,24 @@ public final class RelayApiClient {
 
         try {
             JSONObject req = new JSONObject();
+            LocalSyncStore acStore = LocalSyncStore.getInstance(ctx);
+            String acScope = LocalSyncStore.scopeAccounting(targetEntity);
+            String acAcc = session != null ? session.account : "";
+            String acKnownHash = acStore.getStoredSnapshotHash(acAcc, acScope);
             req.put("action", "staff_accounting_workspace");
             attachSessionContext(ctx, req, session, targetEntity);
+            if (!acKnownHash.isEmpty()) {
+                req.put("knownHash", acKnownHash);
+            }
 
             JSONObject resp = postJsonToRelay(ctx, req);
+            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {
+                acStore.touchSnapshotVerifiedNow(acAcc, acScope);
+                StaffModels.AccountingWorkspaceSnapshot unmod = getCachedAccountingSnapshot(targetEntity);
+                if (unmod != null) {
+                    return unmod;
+                }
+            }
             if (isRevokedResponse(resp)) {
                 return new StaffModels.AccountingWorkspaceSnapshot(
                         false,
@@ -1882,10 +2277,23 @@ public final class RelayApiClient {
                     StaffModels.parseContractReceivablesArray(resp.optJSONArray("contractReceivables")),
                     StaffModels.parseRevokedKeysArray(resp.optJSONArray("revokedKeys"))
             );
+            String acSrvHash = resp.optString("dataHash", "").trim();
+            if (acSrvHash.isEmpty()) {
+                acSrvHash = computeCanonicalAccountingHash(resp);
+            }
+            if (!acSrvHash.equalsIgnoreCase(acKnownHash)) {
+                acStore.saveSnapshot(acAcc, acScope, acSrvHash, resp, live.fetchedAtHm);
+            } else {
+                acStore.touchSnapshotVerifiedNow(acAcc, acScope);
+            }
             putCachedAccountingSnapshot(live);
             return live;
 
         } catch (IOException | JSONException netEx) {
+            StaffModels.AccountingWorkspaceSnapshot prevAcc = getCachedAccountingSnapshot(targetEntity);
+            if (prevAcc != null) {
+                return prevAcc;
+            }
             return new StaffModels.AccountingWorkspaceSnapshot(
                     false,
                     false,
@@ -2006,11 +2414,27 @@ public final class RelayApiClient {
             return new StaffModels.AccountingActionResult(true, false, false, 1, cleanTxId, newSt, msg);
 
         } catch (IOException | JSONException netEx) {
-            return new StaffModels.AccountingActionResult(
-                    false, false, false, 0, cleanTxId, "",
-                    (isEn ? "Network error reconciling transaction: " : "Lỗi mạng khi khớp lệnh ngân hàng: ")
-                            + netEx.getMessage()
-            );
+            try {
+                String qEnt = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;
+                JSONObject qBank = new JSONObject();
+                qBank.put("txId", cleanTxId);
+                qBank.put("targetRequestId", cleanReqId);
+                qBank.put("targetDeviceCode", cleanDevCode);
+                qBank.put("markNonLicenseIgnored", markNonLicenseIgnored);
+                if (customContractPriceVnd >= 0L) {
+                    qBank.put("contractOverrideVnd", customContractPriceVnd);
+                }
+                qBank.put("accountantNote", cleanNote);
+                LocalSyncStore.getInstance(ctx).enqueueOutboxAction(
+                        ctx, session != null ? session.account : "", qEnt,
+                        LocalSyncStore.OUTBOX_RECONCILE_BANK, qBank, "");
+                return new StaffModels.AccountingActionResult(true, false, false, 0, cleanTxId, "QUEUED_OUTBOX",
+                        isEn ? "Offline: Queued bank reconciliation in local Outbox for auto-sync."
+                                : "Đang mất mạng: Đã lưu lệnh đối soát vào Hàng đợi trên máy để tự đồng bộ khi có sóng.");
+            } catch (GeneralSecurityException | JSONException | IOException qErr) {
+                return new StaffModels.AccountingActionResult(false, false, false, 0, cleanTxId, "",
+                        (isEn ? "Network error reconciling transaction: " : "Lỗi mạng khi khớp lệnh ngân hàng: ") + netEx.getMessage());
+            }
         }
     }
 
@@ -2126,11 +2550,24 @@ public final class RelayApiClient {
             );
 
         } catch (IOException | JSONException netEx) {
-            return new StaffModels.AccountingActionResult(
-                    false, false, false, 0, cleanDraftId, "",
-                    (isEn ? "Network error pushing KCT draft: " : "Lỗi mạng khi đẩy hóa đơn nháp lên einvoice.com.vn: ")
-                            + netEx.getMessage()
-            );
+            try {
+                JSONObject qEinv = new JSONObject();
+                qEinv.put("draftId", cleanDraftId);
+                qEinv.put("pushAllPending", pushAllPendingInEntity);
+                if (!cleanBuyerUpper.isEmpty()) qEinv.put("buyerUnitName", cleanBuyerUpper);
+                if (!cleanBuyerTax.isEmpty()) qEinv.put("buyerTaxId", cleanBuyerTax);
+                if (!cleanAddr.isEmpty()) qEinv.put("buyerAddress", cleanAddr);
+                if (!cleanEmail.isEmpty()) qEinv.put("buyerEmail", cleanEmail);
+                LocalSyncStore.getInstance(ctx).enqueueOutboxAction(
+                        ctx, session != null ? session.account : "", ent,
+                        LocalSyncStore.OUTBOX_PUSH_EINVOICE, qEinv, "");
+                return new StaffModels.AccountingActionResult(true, false, false, 0, cleanDraftId, "QUEUED_OUTBOX",
+                        isEn ? "Offline: Queued KCT draft push in local Outbox for auto-sync."
+                                : "Đang mất mạng: Đã lưu lệnh đẩy nháp hóa đơn KCT vào Hàng đợi trên máy để tự đồng bộ khi có sóng.");
+            } catch (GeneralSecurityException | JSONException | IOException qErr) {
+                return new StaffModels.AccountingActionResult(false, false, false, 0, cleanDraftId, "",
+                        (isEn ? "Network error pushing KCT draft: " : "Lỗi mạng khi đẩy hóa đơn nháp lên einvoice.com.vn: ") + netEx.getMessage());
+            }
         }
     }
 

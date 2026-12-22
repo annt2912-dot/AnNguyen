@@ -147,6 +147,7 @@ public final class AccountingDeskActivity extends Activity {
 
         refreshHeaderForSession(sess);
 
+        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, StaffConfig.isEnglish(this));
         StaffModels.AccountingWorkspaceSnapshot cachedAcc =
                 RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
         StaffModels.CsTechWorkspaceSnapshot cachedCs =

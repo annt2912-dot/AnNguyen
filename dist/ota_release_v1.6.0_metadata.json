@@ -1,0 +1,16 @@
+{
+  "channel": "Staff_Apk_Releases",
+  "packageId": "com.annguyen.staff",
+  "versionCode": 8,
+  "semVer": "1.6.0",
+  "fileName": "AnNguyen_Staff_v1.6.0_Official.apk",
+  "fileSizeBytes": 345180,
+  "sha256HexUpper": "DE387A0EE27CF8DF2FD1EEAB2DADB4B435920A166F9822D0692209A7246A805F",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|8|1.6.0|DE387A0EE27CF8DF2FD1EEAB2DADB4B435920A166F9822D0692209A7246A805F|345180",
+  "embeddedRsaModulusSha256Prefix": "9752A2B926D29448",
+  "isCompanyCustomRsaEmbedded": true,
+  "builtAtUtc": "2026-12-22 03:35:26 UTC",
+  "isMandatory": false,
+  "notesVi": "• Bản chính thức v1.6.0_Official (Build 8): Lưu trữ cục bộ SQLite mã hóa phần cứng AndroidKeyStore (AES-256-GCM) mở màn hình tức thì cả khi mất sóng\n• Đồng bộ thông minh theo mã băm SHA-256 (Delta Sync / notModified): Chỉ tải dữ liệu khi Google Sheets trên máy chủ có thay đổi\n• Hàng đợi thao tác ngoại tuyến (Offline Outbox): Tự động đẩy phiếu đề nghị, chứng từ ảnh BBNT & đối soát lên máy chủ ngay khi có 4G/Wi-Fi",
+  "notesEn": "• Official Release v1.6.0_Official (Build 8): Hardware-encrypted SQLite local storage (AES-256-GCM) for instant offline access\n• Smart SHA-256 Delta Sync (notModified): Only downloads workspace payloads when Google Sheets changes on server\n• Encrypted Offline Outbox Queue: Automatically flushes queued requests & Drive voucher photos upon network reconnection"
+}

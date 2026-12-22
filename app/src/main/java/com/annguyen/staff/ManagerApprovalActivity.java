@@ -146,6 +146,7 @@ public final class ManagerApprovalActivity extends Activity {
 
         refreshHeaderForSession(sess);
 
+        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, StaffConfig.isEnglish(this));
         StaffModels.CsTechWorkspaceSnapshot cachedCs =
                 RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
         StaffModels.AccountingWorkspaceSnapshot cachedAcc =

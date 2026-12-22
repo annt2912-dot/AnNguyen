@@ -114,6 +114,18 @@ public final class MainActivity extends Activity {
         OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(this);
         scheduleNextForegroundEvenHourTick();
 
+        NetworkSyncMonitor.ensureRegistered(this);
+        NetworkSyncMonitor.setActiveListener(new NetworkSyncMonitor.SyncEventListener() {
+            @Override
+            public void onBackgroundDeltaSynced(boolean dataChanged, int flushedOutboxCount, String summaryMessage) {
+                if (!isFinishing()) {
+                    rebuildWorkspaceUi();
+                    if (flushedOutboxCount > 0 && summaryMessage != null && !summaryMessage.isEmpty()) {
+                        Toast.makeText(MainActivity.this, summaryMessage, Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        });
         verifyRemoteSessionHeartbeat();
         warmUpAllRoleSnapshots(false);
 
@@ -157,6 +169,7 @@ public final class MainActivity extends Activity {
     }
 
     private void scheduleNextForegroundEvenHourTick() {
+        NetworkSyncMonitor.setActiveListener(null);
         uiHandler.removeCallbacks(evenHourForegroundRunnable);
         long delayMs = OtaUpdateManager.computeDelayToNextEvenHourMs() + 1500L;
         uiHandler.postDelayed(evenHourForegroundRunnable, delayMs);
@@ -269,57 +282,80 @@ public final class MainActivity extends Activity {
             return;
         }
         final boolean isEn = StaffConfig.isEnglish(this);
-        final boolean needCs = StaffConfig.ROLE_STAFF_TECH_CS.equals(sess.role)
-                || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role);
-        final boolean needAcc = StaffConfig.ROLE_ACCOUNTANT.equals(sess.role)
-                || StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role);
-
-        boolean hasExec = RelayApiClient.getCachedDualEntitySnapshot() != null;
-        boolean hasCs = !needCs || (RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity) != null);
-        boolean hasAcc = !needAcc || (RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity) != null);
-        if (!forceRefresh && hasExec && hasCs && hasAcc) {
-            return;
-        }
+        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, isEn);
 
         ioExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                final StaffModels.DualEntityExecutiveSnapshot execSnap =
-                        RelayApiClient.fetchDualEntityExecutiveSnapshot(MainActivity.this, sess, forceRefresh, isEn);
-                final StaffModels.CsTechWorkspaceSnapshot csSnap = needCs
-                        ? RelayApiClient.fetchCsTechWorkspace(MainActivity.this, sess, sess.activeEntity, forceRefresh, isEn)
-                        : null;
-                final StaffModels.AccountingWorkspaceSnapshot accSnap = needAcc
-                        ? RelayApiClient.fetchAccountingWorkspace(MainActivity.this, sess, sess.activeEntity, forceRefresh, isEn)
-                        : null;
-
+                final RelayApiClient.DeltaSyncReport rep =
+                        RelayApiClient.runSmartOutboxAndDeltaSync(MainActivity.this, sess, forceRefresh, isEn);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing()) {
                             return;
                         }
-                        if (execSnap.sessionRevoked
-                                || (csSnap != null && csSnap.sessionRevoked)
-                                || (accSnap != null && accSnap.sessionRevoked)) {
-                            String reason = execSnap.sessionRevoked ? execSnap.message
-                                    : ((csSnap != null && csSnap.sessionRevoked) ? csSnap.message
-                                    : (accSnap != null ? accSnap.message : ""));
+                        if (rep.sessionRevoked) {
                             SecureSessionStore.clearSessionAndPin(MainActivity.this);
-                            redirectToAuth(false, reason);
+                            redirectToAuth(false, rep.summaryMessage);
                             return;
                         }
-                        rebuildWorkspaceUi();
-                        if (forceRefresh) {
-                            Toast.makeText(MainActivity.this,
-                                    isEn ? "Synced To-Do Inbox & Workspace figures."
-                                            : "Đã đồng bộ Hộp việc hôm nay & số liệu bàn làm việc.",
-                                    Toast.LENGTH_SHORT).show();
+                        if (rep.dataChanged || rep.flushedOutboxCount > 0 || forceRefresh) {
+                            rebuildWorkspaceUi();
+                        }
+                        if (forceRefresh && !rep.summaryMessage.isEmpty()) {
+                            Toast.makeText(MainActivity.this, rep.summaryMessage, Toast.LENGTH_SHORT).show();
                         }
                     }
                 });
             }
         });
+    }
+
+    private View buildLocalSyncStatusCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pendingCnt = LocalSyncStore.getInstance(this).getPendingOutboxCount(sess.account);
+        int snapCnt = LocalSyncStore.getInstance(this).getSavedSnapshotCountForAccount(sess.account);
+        boolean online = NetworkSyncMonitor.isOnlineNow(this);
+
+        int bgCol = pendingCnt > 0 ? Color.parseColor("#FFFBEB") : Color.parseColor("#EFF8FF");
+        int bdCol = pendingCnt > 0 ? Color.parseColor("#F59E0B") : Color.parseColor("#B2DDFF");
+        box.setBackground(roundedBox(bgCol, 12, bdCol, 1));
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView tvLine = new TextView(this);
+        tvLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvLine.setTypeface(Typeface.DEFAULT_BOLD);
+        tvLine.setTextColor(COLOR_TEXT_DARK);
+        String statusDot = online ? "🟢 " : "🟠 ";
+        if (pendingCnt > 0) {
+            tvLine.setText(statusDot + (isEn
+                    ? ("Local Outbox: " + pendingCnt + " encrypted item(s) waiting to sync")
+                    : ("Hàng đợi trên máy: " + pendingCnt + " thao tác mã hóa đang chờ đồng bộ")));
+        } else {
+            tvLine.setText(statusDot + (isEn
+                    ? ("Local AES-256 Vault (" + snapCnt + " snapshots) · Delta-Sync on server change")
+                    : ("Kho cục bộ AES-256 (" + snapCnt + " phân khu) · Chỉ tải khi máy chủ thay đổi")));
+        }
+        box.addView(tvLine);
+
+        if (pendingCnt > 0 && online) {
+            Button btnFlush = createSecondaryActionBtn(isEn
+                    ? "☁️ Sync Queued Items Now"
+                    : "☁️ Đồng bộ ngay các mục chờ lên máy chủ");
+            LinearLayout.LayoutParams lpBtn = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+            lpBtn.topMargin = dp(8);
+            btnFlush.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    warmUpAllRoleSnapshots(true);
+                }
+            });
+            box.addView(btnFlush, lpBtn);
+        }
+        return box;
     }
 
     private void openManagerApprovalAtTab(int initialTab) {
@@ -457,6 +493,7 @@ public final class MainActivity extends Activity {
             return;
         }
         final boolean isEn = StaffConfig.isEnglish(this);
+        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, isEn);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -518,6 +555,7 @@ public final class MainActivity extends Activity {
             ), cardLayoutParams());
         }
 
+        body.addView(buildLocalSyncStatusCard(sess, isEn), cardLayoutParams());
         body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());
         body.addView(buildAdminPortalSyncedKpiCard(sess, isEn), cardLayoutParams());
 

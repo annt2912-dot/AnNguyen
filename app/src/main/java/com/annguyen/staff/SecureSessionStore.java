@@ -630,6 +630,9 @@ public final class SecureSessionStore {
         sUnlockedInMemory = false;
         sLastBackgroundElapsedMs = 0L;
         RelayApiClient.invalidateAllWorkspaceCaches();
+        if (!activeAcc.isEmpty()) {
+            LocalSyncStore.getInstance(ctx).wipeAccountVault(ctx, activeAcc);
+        }
         SharedPreferences.Editor ed = prefs(ctx).edit()
                 .remove(KEY_ENC_SESSION_BLOB)
                 .remove(KEY_ACTIVE_ACCOUNT)

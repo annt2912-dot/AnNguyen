@@ -7,10 +7,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Dich vu He dieu hanh chay ngam kiem tra OTA theo moc Gio Chan (00:00, 02:00, 04:00 ... 22:00):
- * - Su dung JobScheduler thuan Android SDK (0 thu vien ngoai, 0 quyen nhay cam Ngan hang).
- * - Ngay khi thuc thi tai moc gio chan, tu dong dat tiep moc gio chan +2 tieng ke tiep va
- *   day Thong bao he thong (Notification) neu phat hien ban phat hanh ANMAPK1 moi.
+ * Dich vu He dieu hanh chay ngam moi 2 gio dung moc Gio Chan (00:00, 02:00 ... 22:00):
+ * - Day not hang doi thao tac ngoai tuyen (Outbox) va doi chieu Delta Hash lam tuoi kho cuc bo.
+ * - Kiem tra OTA ngam va day Thong bao he thong neu co ban phat hanh ANMAPK1 moi.
  */
 public final class OtaEvenHourJobService extends JobService {
 
@@ -27,6 +26,16 @@ public final class OtaEvenHourJobService extends JobService {
             public void run() {
                 try {
                     if (!cancelled) {
+                        SecureSessionStore.StaffSession sess =
+                                SecureSessionStore.loadSession(getApplicationContext());
+                        if (sess != null && !sess.offlineDemoMode) {
+                            RelayApiClient.runSmartOutboxAndDeltaSync(
+                                    getApplicationContext(),
+                                    sess,
+                                    false,
+                                    StaffConfig.isEnglish(getApplicationContext())
+                            );
+                        }
                         OtaUpdateManager.runSilentEvenHourCheck(getApplicationContext(), true);
                     }
                 } finally {
