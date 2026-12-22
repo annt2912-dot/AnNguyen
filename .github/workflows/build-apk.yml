@@ -7,7 +7,7 @@ on:
       - master
   workflow_dispatch:
     inputs:
-      anm_rsa_public_key:
+      anm_rsa_public_key: <RSAKeyValue><Modulus>1udJuy925KHSBOtTIUP289ZaRbpyAsN2NAfesWKQ5NzMXmrxCpttWlXosLDiilskW3r/oWx6jjm8H/Msirm2bLrmjGpjhMUTN8hMiQExdWiYh+mUVOEcGuTmNYDqebl/WBcU1GgzFWYQV28pwP6AJCrtKpAjkDVuu1/ENX2oLraM/SZ9u2yMEa8CKLCFik2zOl8cbL/sfr4/o0RW76LnETpYw0y4YvkohROIGHIDgaF/DYgopGzp5ODj3FTmpvN1hxlGrFRNVTzKbAdPziLZbI7LCHkh9v0amraxb3q/jX4ZutOmlJQuSP18FAMwYuiRynNHLZe9aMIxGtuuQnl7BQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>
         description: "Dan noi dung annguyen_public.xml (RSAKeyValue XML, Modulus Base64 hoac PEM - dan 1 lan se tu luu co dinh vao repo)"
         required: false
         default: ""
