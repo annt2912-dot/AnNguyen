@@ -48,7 +48,7 @@ public final class StaffConfig {
     private static final String LEGACY_KEY_CUSTOM_RSA_PUB = "custom_rsa_pub_key";
 
     private static final String DEFAULT_EMBEDDED_RSA_PUBLIC_KEY =
-            "<RSAKeyValue><Modulus>oF97rKvcPVdYvHahksCbM/0YjeXwuVHsghq8Ii4b6WLGhwLRMnV2p5LbJgsGBYvq9NF6V6u8r3NEAyuA/yPRGnMDYYnJlJaYNPimiZJUaXskX/vMZR+cBxA3SZUnAuf72MacQkX4Pqit1ezl12qum0aRhK5gnadcB9up9/D2xPbMpoJrymZ1zU6X4jtANkmqKlBlafsk41JVLRKH9HCzSZrQUs3P2+zMzHfvBfBjMEBsPrgIZQmhzFcPykjdwlRWilIzq2TRR7VpjV8GbHjlU1Xc/yIhE5yLrmp7V21L5UJDViRabK01tiEn+fBnF6xOf4CG4l6mdU2RdR/GjQ0uUw==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+            "<RSAKeyValue><Modulus>1udJuy925KHSBOtTIUP289ZaRbpyAsN2NAfesWKQ5NzMXmrxCpttWlXosLDiilskW3r/oWx6jjm8H/Msirm2bLrmjGpjhMUTN8hMiQExdWiYh+mUVOEcGuTmNYDqebl/WBcU1GgzFWYQV28pwP6AJCrtKpAjkDVuu1/ENX2oLraM/SZ9u2yMEa8CKLCFik2zOl8cbL/sfr4/o0RW76LnETpYw0y4YvkohROIGHIDgaF/DYgopGzp5ODj3FTmpvN1hxlGrFRNVTzKbAdPziLZbI7LCHkh9v0amraxb3q/jX4ZutOmlJQuSP18FAMwYuiRynNHLZe9aMIxGtuuQnl7BQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
 
     private static final int[] EMBEDDED_MASK = new int[]{
             0x5A, 0x3C, 0x9F, 0x17, 0xA5, 0x4F, 0xF5, 0x3A
