@@ -1,41 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.annguyen.staff">
 
-    <!-- Basic OS Runtime & Network Permissions (100% Banking RASP Safe: 0 Accessibility, 0 Overlay) -->
+    <!-- Chi khai bao 5 quyen co ban an toan voi co che quet RASP cua Mobile Banking -->
+    <!-- Khong su dung CAMERA, READ/WRITE_EXTERNAL_STORAGE, BIND_ACCESSIBILITY_SERVICE, SYSTEM_ALERT_WINDOW -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <uses-feature
-        android:name="android.hardware.fingerprint"
-        android:required="false" />
-    <uses-feature
-        android:name="android.hardware.camera"
-        android:required="false" />
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="false">
 
+        <!-- 1. Man hinh Xac thuc Phien kep, Mo khoa Van tay / PIN 6 so -->
         <activity
             android:name=".AuthActivity"
             android:exported="true"
-            android:launchMode="singleTop"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -44,68 +41,129 @@
             </intent-filter>
         </activity>
 
+        <!-- 2. Ban Lam Viec Trung Tam 6 Vai tro RBAC & Cap nhat OTA ANMAPK1 -->
         <activity
             android:name=".MainActivity"
             android:exported="false"
-            android:launchMode="singleTop"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize" />
 
+        <!-- 3. Tu Dang ky Tai khoan & Ho so Nhan su 24 cot xac thuc OTP Gmail -->
         <activity
-            android:name=".CsTechLookupActivity"
+            android:name=".StaffOnboardingActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="register"
+                    android:scheme="annguyenstaff" />
+            </intent-filter>
+        </activity>
+
+        <!-- 4. Quet Ma QR & Ma Ghep Noi 6 Ky Tu Mo Khoa Cong Web / May Tinh -->
+        <activity
+            android:name=".PortalQrLoginActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="qrlogin"
+                    android:scheme="annguyenstaff" />
+            </intent-filter>
+        </activity>
+
+        <!-- 5. Hop Tiep Nhan Ho So Da Dinh Dang & Gemini PDF AI (Nhan Chia Se Tu Zalo/Gmail) -->
+        <activity
+            android:name=".SmartIntakeAiActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter android:label="Nạp Hồ Sơ AI — An Nguyên Staff">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.ms-excel" />
+            </intent-filter>
+            <intent-filter android:label="Nạp Lô Hồ Sơ AI — An Nguyên Staff">
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- 6. So Doanh Thu E-Invoice (2023-2026), Nap .XLSX & Direct Sync -->
+        <activity
+            android:name=".EinvoiceSalesMobileActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter android:label="Nạp Báo Cáo Bán Hàng E-Invoice — An Nguyên">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+            </intent-filter>
+        </activity>
+
+        <!-- 7. Kho Hop Dong 3 Tang, Tron Mau Word Kho A4, Ho So Thau e-GP & Lai Gop Deal P&L -->
+        <activity
+            android:name=".WordContractAndDealActivity"
             android:exported="false"
             android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize" />
 
-        <activity
-            android:name=".DriveVoucherActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
-
+        <!-- 8. Ban Ke Toan Bao Co ACB/MB, Cong No VietQR MB & Hoa Don Nhap KCT 50 Cot -->
         <activity
             android:name=".AccountingDeskActivity"
             android:exported="false"
             android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize" />
 
+        <!-- 9. Trung Tam Phe Duyet Giam Doc (PIN ANM4, Nhan Su HR, To Trinh & Khoa May Tu Xa) -->
         <activity
             android:name=".ManagerApprovalActivity"
             android:exported="false"
             android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize" />
 
+        <!-- 10. Tra Cuu Requests_Queue, Hop Dong Lo & So Bao Hanh Serial TBYT -->
+        <activity
+            android:name=".CsTechLookupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 11. Tra Cuu MST & Chup Chung Tu BBNT / Serial Day Thang Google Drive -->
+        <activity
+            android:name=".DriveVoucherActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 12. Cong WebView Bao Mat HTTPS Tich Hop Cau Noi SSO 01 Gio (AdminPortal & Kho WMS) -->
         <activity
             android:name=".PortalWebViewActivity"
             android:exported="false"
             android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize" />
 
-        <!-- Background Even-Hour (00:00, 02:00, 04:00 ... 22:00) Silent OTA JobService -->
-        <service
-            android:name=".OtaEvenHourJobService"
-            android:permission="android.permission.BIND_JOB_SERVICE"
-            android:exported="false" />
-
-        <!-- Re-arm Even-Hour Silent OTA Schedule after Device Reboot or Package Upgrade -->
-        <receiver
-            android:name=".OtaBootReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-
+        <!-- ContentProvider noi bo cho goi cai OTA .apk, URI chup anh va chia se .docx/.pdf/.zip -->
         <provider
             android:name=".ApkFileProvider"
-            android:authorities="com.annguyen.staff.apkprovider"
+            android:authorities="com.annguyen.staff.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
 
