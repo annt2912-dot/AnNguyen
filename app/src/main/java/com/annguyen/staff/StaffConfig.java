@@ -73,18 +73,7 @@ public final class StaffConfig {
             0x19, 0x19, 0x2F, 0x68, 0x63, 0x6B, 0x68, 0x63, 0x6A, 0x7B, 0x1A
     };
 
-    public static final String DEFAULT_RSA_PUBLIC_KEY_XML =
-            "<RSAKeyValue>"
-            + "<Modulus>"
-            + "w7r2r9mQ6zK1xV8nJ4pL2tF9sH3gD7kM5vB1cQ8wZ6yN4jR2eT9uP3aS7dF5gH1j"
-            + "K8lZ3xC6vB9nM2qW5eR8tY1uI4oP7aS0dF3gH6jK9lZ2xC5vB8nM1qW4eR7tY0uI"
-            + "3oP6aS9dF2gH5jK8lZ1xC4vB7nM0qW3eR6tY9uI2oP5aS8dF1gH4jK7lZ0xC3vB6"
-            + "nM9qW2eR5tY8uI1oP4aS7dF0gH3jK6lZ9xC2vB5nM8qW1eR4tY7uI0oP3aS6dF9g"
-            + "H2jK5lZ8xC1vB4nM7qW0eR3tY6uI9oP2aS5dF8gH1jK4lZ7xC0vB3nM6qW9eR2tY"
-            + "5uI8oP1aS4dF7gH0jK3lZ6xC9vB2nM5qW8eR1w=="
-            + "</Modulus>"
-            + "<Exponent>AQAB</Exponent>"
-            + "</RSAKeyValue>";
+    public static final String DEFAULT_RSA_PUBLIC_KEY_XML = "<RSAKeyValue><Modulus>1udJuy925KHSBOtTIUP289ZaRbpyAsN2NAfesWKQ5NzMXmrxCpttWlXosLDiilskW3r/oWx6jjm8H/Msirm2bLrmjGpjhMUTN8hMiQExdWiYh+mUVOEcGuTmNYDqebl/WBcU1GgzFWYQV28pwP6AJCrtKpAjkDVuu1/ENX2oLraM/SZ9u2yMEa8CKLCFik2zOl8cbL/sfr4/o0RW76LnETpYw0y4YvkohROIGHIDgaF/DYgopGzp5ODj3FTmpvN1hxlGrFRNVTzKbAdPziLZbI7LCHkh9v0amraxb3q/jX4ZutOmlJQuSP18FAMwYuiRynNHLZe9aMIxGtuuQnl7BQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
 
     private StaffConfig() {
     }

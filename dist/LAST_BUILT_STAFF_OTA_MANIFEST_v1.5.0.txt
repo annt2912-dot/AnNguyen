@@ -1,0 +1,27 @@
+========================================================================
+THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v1.5.0_Official (BUILD 9)
+========================================================================
+Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)
+Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)
+Kenh phat hanh OTA: Staff_Apk_Releases (Nang cap de tu v1.4.0 Build 6)
+Ten tep APK       : AnNguyen_Staff_v1.5.0_Official.apk
+Package ID        : com.annguyen.staff
+VersionCode       : 9
+Phien ban SemVer  : 1.5.0
+Thoi gian Build   : 2026-12-24 15:36:38 UTC
+Dung luong (Bytes): 333673
+Ma bam SHA-256    : 2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491
+Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|9|1.5.0|2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491|333673
+------------------------------------------------------------------------
+GHI CHU NANG CAP (TIENG VIET):
+• Đồng bộ toàn diện WebScript v8.6.5 / v8.7.0 Unified Master (Phiên kép ANMSESS1 01 giờ & đủ 6 vai trò RBAC)
+• Quét mã QR & Mã ghép nối 6 ký tự mở khóa AdminPortal Web/PC + Tự đăng ký Nhân sự HR xác thực OTP Gmail
+• Hộp tiếp nhận đa định dạng (nhận Chia sẻ từ Zalo/Gmail) chống trùng SHA-256 & đọc bằng Gemini PDF AI Grounded
+• Sổ doanh thu E-Invoice 2023–2026 (nạp .xlsx vi sai, Direct Sync 2 công ty), Kho Hàng WMS v8.6.5 & Trộn Hợp đồng Word A4 gửi Zalo
+------------------------------------------------------------------------
+RELEASE NOTES (ENGLISH):
+• End-to-end WebScript v8.6.5 / v8.7.0 synchronization (1-hour ANMSESS1 dual session & 6 RBAC roles)
+• Banking-safe PC/Web QR Sign-In scanner (6-char Pair Code) & Staff HR Onboarding with 6-digit Gmail OTP
+• Multi-format Smart File Intake (Zalo/Gmail share target) with SHA-256 dedup & Gemini PDF AI Grounded
+• 2023–2026 E-Invoice Sales Ledger (.xlsx diff, 2-entity Direct Sync), WMS v8.6.5 SSO & A4 Word Contract Generator with Zalo share
+========================================================================
