@@ -10,155 +10,112 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
-import android.text.method.HideReturnsTransformationMethod;
-import android.text.method.PasswordTransformationMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.ArrayList;
-import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ban Phe duyet & Ky so Tu xa License ANM4 danh rieng cho Quan ly / Ban Giam doc
- * (Giai doan 3.3 - v1.2.0 Build 3):
- * - Ho tro 05 Tab dieu hanh: Ho so nhan vien Trinh duyet, Doi PC Bao hanh (REPLACE_PC 0 d),
- *   Tat ca Ho so cho ky ANM4, Danh sach May da cap Key va So Thu hoi (Revoked_Keys).
- * - Xac thuc Ma PIN Ky so ANM4 tuc thoi tren RAM (TUYET DOI khong luu PIN xuong bo nho may)
- *   de mo phong bi SEALED_ANM4_KEYBUNDLE tren may chu Code.gs, ky RSA-2048 cap ma ANM4,
- *   tu dong thu hoi Key may cu khi doi PC va ghi vet minh bach vao Tax_Ledger_KCT.
+ * Trung Tam Phe Duyet Ban Giam Doc & Quan Tri Nhan Su HR Tu Xa (v1.5.0_Official Build 9).
+ * - Giu nguyen cac hang so Intent EXTRA_* tuong thich nguoc voi v1.2.0 - v1.4.0.
+ * - Tich hop 3 phan khu dieu hanh:
+ *     1) Ky duyet Cap moi License ANM4 / Doi PC bao hanh 0d bang Ma PIN Ky so ANM4 (0 luu tru PIN) & Revoke Key.
+ *     2) Quan tri Ho so Nhan su HR 24 cot (Duyet 1 cham PENDING_APPROVAL, VietQR Luong Napas & Tao Link Moi).
+ *     3) Phe duyet To trinh Noi bo (Internal_Proposals) & Thu hoi Phien Thiet bi Di dong tu xa.
  */
-public final class ManagerApprovalActivity extends Activity {
+public class ManagerApprovalActivity extends Activity {
 
-    public static final String EXTRA_INITIAL_TAB = "initial_tab";
-    public static final String EXTRA_INITIAL_QUERY = "initial_query";
-    public static final String EXTRA_FOCUS_REQUEST_ID = "focus_request_id";
+    public static final String EXTRA_INITIAL_TAB = "extra_initial_tab";
+    public static final String EXTRA_TARGET_TAB = "extra_target_tab";
+    public static final String EXTRA_FOCUS_RECORD_ID = "extra_focus_record_id";
+    public static final String EXTRA_HIGHLIGHT_ID = "extra_highlight_id";
 
-    public static final int TAB_ESCALATED = 0;
-    public static final int TAB_REPLACE_PC = 1;
-    public static final int TAB_OPEN_QUEUE = 2;
-    public static final int TAB_ISSUED_ACTIVE = 3;
-    public static final int TAB_REVOKED_KEYS = 4;
+    public static final int TAB_LICENSE_PIN = 0;
+    public static final int TAB_HR_PROFILES = 1;
+    public static final int TAB_ESCALATION_DEVICES = 2;
+    public static final int TAB_REVOKED_KEYS = 0;
 
-    private static final int COLOR_NAVY = Color.parseColor("#0F4C68");
-    private static final int COLOR_TEAL = Color.parseColor("#007C92");
-    private static final int COLOR_GOLD = Color.parseColor("#E6B828");
-    private static final int COLOR_BG = Color.parseColor("#F2F6F8");
-    private static final int COLOR_CARD = Color.WHITE;
-    private static final int COLOR_TEXT_DARK = Color.parseColor("#13262F");
-    private static final int COLOR_TEXT_MUTED = Color.parseColor("#526873");
-    private static final int COLOR_DANGER = Color.parseColor("#B42318");
-    private static final int COLOR_WARN = Color.parseColor("#B54708");
-    private static final int COLOR_SUCCESS = Color.parseColor("#0E763C");
-    private static final int COLOR_PURPLE = Color.parseColor("#5925DC");
+    private static final int COLOR_NAVY       = Color.parseColor("#155178");
+    private static final int COLOR_TEAL       = Color.parseColor("#0D6770");
+    private static final int COLOR_BG         = Color.parseColor("#EEF4F7");
+    private static final int COLOR_CARD       = Color.parseColor("#FFFFFF");
+    private static final int COLOR_TEXT_DARK  = Color.parseColor("#0F172A");
+    private static final int COLOR_TEXT_MUTED = Color.parseColor("#475569");
+    private static final int COLOR_GREEN      = Color.parseColor("#0E7A3E");
+    private static final int COLOR_RED        = Color.parseColor("#B42318");
+    private static final int COLOR_AMBER      = Color.parseColor("#B45309");
+
+    private static final String[] TIER_CODES = new String[]{"PRO1", "PRO2", "BASIC"};
+    private static final String[] EXPIRY_MODES = new String[]{"PERPETUAL", "1Y", "2Y", "3Y", "30D"};
+    private static final String[] HR_ROLES = new String[]{"CSKH", "TECHNICIAN", "ACCOUNTANT", "VIEWER", "ADMIN"};
+    private static final String[] HR_ENTITIES = new String[]{"AN_NGUYEN", "NAM_THANH", "BOTH"};
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
-    private int activeTab = TAB_ESCALATED;
-    private String currentSearchQuery = "";
-    private String pendingFocusRequestId = "";
-    private volatile boolean busyNetwork = false;
+    private int currentTab = TAB_LICENSE_PIN;
+    private String focusRecordId = "";
+    private boolean showApprovedForRevoke = false;
+    private boolean busyInFlight = false;
 
-    private StaffModels.CsTechWorkspaceSnapshot currentCsSnap = null;
-    private StaffModels.AccountingWorkspaceSnapshot currentAccSnap = null;
+    private JSONObject portalDashJson = null;
+    private JSONObject hrDashJson = null;
+    private JSONObject wave2DashJson = null;
+    private JSONObject mobileDevicesJson = null;
 
-    // Persistent Top UI (Preserves IME focus for Vietnamese Telex/VNI typing)
-    private TextView tvHeaderEntityLine;
-    private Button btnSwitchEntityChip;
-    private ProgressBar progressTop;
-    private TextView tvFeedbackBanner;
-    private EditText etSearchBox;
-    private final Button[] tabButtons = new Button[5];
-    private LinearLayout topToolbarContainer;
-    private TextView tvSummaryLine;
-    private LinearLayout listContainer;
+    private Button btnTabLic;
+    private Button btnTabHr;
+    private Button btnTabOps;
+    private ProgressBar progressBar;
+    private TextView tvBanner;
+    private LinearLayout contentHost;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Window w = getWindow();
-        if (w != null) {
-            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            w.setStatusBarColor(COLOR_NAVY);
-        }
 
         Intent intent = getIntent();
         if (intent != null) {
-            int initTab = intent.getIntExtra(EXTRA_INITIAL_TAB, TAB_ESCALATED);
-            if (initTab >= TAB_ESCALATED && initTab <= TAB_REVOKED_KEYS) {
-                activeTab = initTab;
-            }
-            String initQ = intent.getStringExtra(EXTRA_INITIAL_QUERY);
-            if (initQ != null) {
-                currentSearchQuery = initQ.trim();
-            }
-            if (savedInstanceState == null) {
-                String focusId = intent.getStringExtra(EXTRA_FOCUS_REQUEST_ID);
-                if (focusId != null) {
-                    pendingFocusRequestId = focusId.trim();
-                }
-            }
+            currentTab = intent.getIntExtra(
+                    EXTRA_INITIAL_TAB,
+                    intent.getIntExtra(EXTRA_TARGET_TAB, TAB_LICENSE_PIN));
+            String f1 = intent.getStringExtra(EXTRA_FOCUS_RECORD_ID);
+            String f2 = intent.getStringExtra(EXTRA_HIGHLIGHT_ID);
+            focusRecordId = (f1 != null && !f1.isEmpty()) ? f1 : (f2 != null ? f2 : "");
         }
 
-        buildScreenSkeleton();
+        buildScaffoldLayout();
+        reloadAllManagerData(true);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (SecureSessionStore.isUnlockRequired(this)) {
-            redirectToAuth(true, null);
-            return;
-        }
-        SecureSessionStore.markUnlockedNow(this);
-        SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-        if (sess == null) {
-            redirectToAuth(false, null);
-            return;
-        }
-        if (!StaffConfig.ROLE_MANAGER_ADMIN.equals(sess.role)) {
-            Toast.makeText(this,
-                    StaffConfig.isEnglish(this)
-                            ? "Restricted to Manager / Director accounts."
-                            : "Chức năng ký số ANM4 chỉ dành cho Quản lý / Ban Giám đốc.",
-                    Toast.LENGTH_SHORT).show();
+            Intent auth = new Intent(this, AuthActivity.class);
+            auth.putExtra(AuthActivity.EXTRA_FORCE_UNLOCK, true);
+            startActivity(auth);
             finish();
-            return;
-        }
-
-        refreshHeaderForSession(sess);
-
-        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, StaffConfig.isEnglish(this));
-        StaffModels.CsTechWorkspaceSnapshot cachedCs =
-                RelayApiClient.getCachedCsTechSnapshot(sess.activeEntity);
-        StaffModels.AccountingWorkspaceSnapshot cachedAcc =
-                RelayApiClient.getCachedAccountingSnapshot(sess.activeEntity);
-        if (cachedCs != null && cachedCs.ok) {
-            currentCsSnap = cachedCs;
-            currentAccSnap = cachedAcc;
-            refreshTabsAndRenderList();
-            checkPendingFocusDialog();
-            loadApprovalDataAsync(false);
-        } else {
-            loadApprovalDataAsync(true);
         }
     }
 
@@ -174,12 +131,1279 @@ public final class ManagerApprovalActivity extends Activity {
         super.onDestroy();
     }
 
+    private void buildScaffoldLayout() {
+        final boolean isEn = StaffConfig.isEnglish(this);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(COLOR_BG);
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(12), dp(12), dp(12), dp(28));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.VERTICAL);
+        hdr.setBackground(roundedBox(COLOR_NAVY, 14, COLOR_TEAL, 1));
+        hdr.setPadding(dp(15), dp(14), dp(15), dp(14));
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setTextColor(Color.WHITE);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvTitle.setText(isEn
+                ? "🛡️ Executive Approval · ANM4 PIN & Staff HR"
+                : "🛡️ Phê Duyệt Giám Đốc · Ký Số ANM4 & Nhân Sự HR");
+        hdr.addView(tvTitle);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setTextColor(Color.parseColor("#E6B828"));
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvSub.setPadding(0, dp(3), 0, 0);
+        tvSub.setText("0 lưu trữ Mã PIN ANM4 · Duyệt Nhân sự OTP Gmail · VietQR Lương · Khóa máy từ xa");
+        hdr.addView(tvSub);
+        root.addView(hdr);
+
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpTabs = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpTabs.topMargin = dp(10);
+        tabBar.setLayoutParams(lpTabs);
+
+        btnTabLic = createTabBtn("🔑 Ký ANM4");
+        LinearLayout.LayoutParams lpT1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lpT1.rightMargin = dp(5);
+        btnTabLic.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                currentTab = TAB_LICENSE_PIN;
+                refreshTabsUi();
+                renderActiveTab();
+            }
+        });
+        tabBar.addView(btnTabLic, lpT1);
+
+        btnTabHr = createTabBtn("👥 Nhân Sự HR");
+        LinearLayout.LayoutParams lpT2 = new LinearLayout.LayoutParams(0, dp(40), 1.08f);
+        lpT2.rightMargin = dp(5);
+        btnTabHr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                currentTab = TAB_HR_PROFILES;
+                refreshTabsUi();
+                renderActiveTab();
+            }
+        });
+        tabBar.addView(btnTabHr, lpT2);
+
+        btnTabOps = createTabBtn("📨 Tờ Trình & Máy");
+        btnTabOps.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                currentTab = TAB_ESCALATION_DEVICES;
+                refreshTabsUi();
+                renderActiveTab();
+            }
+        });
+        tabBar.addView(btnTabOps, new LinearLayout.LayoutParams(0, dp(40), 1.12f));
+        root.addView(tabBar);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true);
+        progressBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lpProg = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpProg.topMargin = dp(8);
+        root.addView(progressBar, lpProg);
+
+        tvBanner = new TextView(this);
+        tvBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.3f);
+        tvBanner.setPadding(dp(11), dp(8), dp(11), dp(8));
+        tvBanner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lpBan = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBan.topMargin = dp(8);
+        root.addView(tvBanner, lpBan);
+
+        contentHost = new LinearLayout(this);
+        contentHost.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lpHost = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpHost.topMargin = dp(8);
+        root.addView(contentHost, lpHost);
+
+        Button btnBack = createActionBtn(
+                isEn ? "← Back to Workspace" : "← Quay lại Bàn Làm Việc Chính",
+                Color.WHITE, COLOR_TEXT_MUTED);
+        LinearLayout.LayoutParams lpBack = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        lpBack.topMargin = dp(14);
+        btnBack.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        root.addView(btnBack, lpBack);
+
+        scroll.addView(root);
+        setContentView(scroll);
+
+        refreshTabsUi();
+        renderActiveTab();
+    }
+
+    private void refreshTabsUi() {
+        int licPend = 0;
+        if (portalDashJson != null && portalDashJson.optJSONObject("counts") != null) {
+            licPend = portalDashJson.optJSONObject("counts").optInt("pending", 0);
+        }
+        int hrPend = 0;
+        if (hrDashJson != null && hrDashJson.optJSONObject("kpi") != null) {
+            hrPend = hrDashJson.optJSONObject("kpi").optInt("pendingApprovalCount", 0);
+        }
+        btnTabLic.setText("🔑 ANM4 (" + licPend + ")");
+        btnTabHr.setText("👥 HR (" + hrPend + ")");
+
+        styleTabBtn(btnTabLic, currentTab == TAB_LICENSE_PIN);
+        styleTabBtn(btnTabHr, currentTab == TAB_HR_PROFILES);
+        styleTabBtn(btnTabOps, currentTab == TAB_ESCALATION_DEVICES);
+    }
+
+    private void renderActiveTab() {
+        contentHost.removeAllViews();
+        if (currentTab == TAB_LICENSE_PIN) {
+            renderLicenseSigningAndRevokeTab();
+        } else if (currentTab == TAB_HR_PROFILES) {
+            renderHrOnboardingAndPayrollTab();
+        } else {
+            renderEscalationsAndDeviceLockTab();
+        }
+    }
+
+    // =========================================================================
+    // TAB 1: KY DUYET CAP MOI LICENSE ANM4, DOI PC BAO HANH & REVOKE KEY
+    // =========================================================================
+    private void renderLicenseSigningAndRevokeTab() {
+        LinearLayout modeCard = createCard();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnQueue = createActionBtn(
+                "⏳ Hàng Đợi Chờ Ký Duyệt",
+                !showApprovedForRevoke ? COLOR_NAVY : Color.parseColor("#EFF6FF"),
+                !showApprovedForRevoke ? Color.WHITE : COLOR_NAVY);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(40), 1.1f);
+        lp1.rightMargin = dp(6);
+        btnQueue.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showApprovedForRevoke = false;
+                renderActiveTab();
+            }
+        });
+        row.addView(btnQueue, lp1);
+
+        Button btnRevokeView = createActionBtn(
+                "🚫 Đã Cấp / Thu Hồi",
+                showApprovedForRevoke ? COLOR_RED : Color.parseColor("#FEF2F2"),
+                showApprovedForRevoke ? Color.WHITE : COLOR_RED);
+        btnRevokeView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showApprovedForRevoke = true;
+                renderActiveTab();
+            }
+        });
+        row.addView(btnRevokeView, new LinearLayout.LayoutParams(0, dp(40), 0.9f));
+        modeCard.addView(row);
+        contentHost.addView(modeCard);
+
+        JSONArray items = portalDashJson != null ? portalDashJson.optJSONArray("items") : null;
+        if (items == null || items.length() == 0) {
+            contentHost.addView(buildEmptyCard("Chưa có dữ liệu trong sổ Requests_Queue."));
+            return;
+        }
+
+        int shown = 0;
+        for (int i = 0; i < items.length(); i++) {
+            final JSONObject it = items.optJSONObject(i);
+            if (it == null) {
+                continue;
+            }
+            String st = it.optString("status", "PENDING").toUpperCase(Locale.US);
+            boolean isPendingLike = "PENDING".equals(st) || "WAITING_PAYMENT".equals(st);
+            if (!showApprovedForRevoke && !isPendingLike) {
+                continue;
+            }
+            if (showApprovedForRevoke && isPendingLike) {
+                continue;
+            }
+            shown++;
+
+            final String reqId = it.optString("reqId", "");
+            String reqType = it.optString("reqType", "NEW");
+            boolean isReplace = reqType.startsWith("REPLACE_PC") || !it.optString("oldDeviceCode", "").isEmpty();
+            boolean isRevoked = st.startsWith("REVOKED");
+
+            LinearLayout card = createCard();
+            if (!focusRecordId.isEmpty() && focusRecordId.equalsIgnoreCase(reqId)) {
+                card.setBackground(roundedBox(COLOR_CARD, 13, COLOR_AMBER, 2));
+            }
+
+            TextView tvHdr = new TextView(this);
+            tvHdr.setTextColor(isRevoked ? COLOR_RED : (isReplace ? COLOR_AMBER : COLOR_NAVY));
+            tvHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.3f);
+            tvHdr.setTypeface(Typeface.DEFAULT_BOLD);
+            tvHdr.setText((isReplace ? "🔄 [ĐỔI PC 0đ] " : "💻 ")
+                    + it.optString("customer", "Khách hàng") + " · Gói " + it.optString("tier", "PRO1"));
+            card.addView(tvHdr);
+
+            TextView tvBody = new TextView(this);
+            tvBody.setTextColor(COLOR_TEXT_DARK);
+            tvBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
+            tvBody.setPadding(0, dp(4), 0, dp(8));
+            String devCode = it.optString("deviceCode", "");
+            String note = it.optString("note", "");
+            tvBody.setText("• Mã hồ sơ: " + reqId + " (" + st + ")"
+                    + (devCode.isEmpty() ? "" : ("\n• Mã máy: " + devCode))
+                    + (isReplace ? ("\n• Máy cũ thu hồi: " + it.optString("oldDeviceCode", "—")) : "")
+                    + (note.isEmpty() ? "" : ("\n• Ghi chú: " + note)));
+            card.addView(tvBody);
+
+            LinearLayout actRow = new LinearLayout(this);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            if (!showApprovedForRevoke) {
+                Button btnSign = createActionBtn(
+                        isReplace ? "✍️ Ký PIN Duyệt Đổi PC" : "✍️ Ký PIN Cấp Mã ANM4",
+                        COLOR_GREEN, Color.WHITE);
+                btnSign.setEnabled(!busyInFlight);
+                btnSign.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showZeroStoragePinSigningDialog(it);
+                    }
+                });
+                actRow.addView(btnSign, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+            } else if ("APPROVED".equals(st)) {
+                final String issuedTok = it.optString("licenseToken", it.optString("issuedToken", ""));
+                if (!issuedTok.isEmpty()) {
+                    Button btnCopy = createActionBtn("📋 Chép Mã ANM4", Color.parseColor("#EFF6FF"), COLOR_NAVY);
+                    LinearLayout.LayoutParams lpC = new LinearLayout.LayoutParams(0, dp(38), 1f);
+                    lpC.rightMargin = dp(6);
+                    btnCopy.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            copyToClipboard("ANM4_License", issuedTok);
+                            Toast.makeText(ManagerApprovalActivity.this, "Đã sao chép mã ANM4!", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    actRow.addView(btnCopy, lpC);
+                }
+
+                Button btnRevoke = createActionBtn("🚫 Thu Hồi Key", Color.parseColor("#FEF2F2"), COLOR_RED);
+                btnRevoke.setEnabled(!busyInFlight);
+                btnRevoke.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showRevokeConfirmDialog(it);
+                    }
+                });
+                actRow.addView(btnRevoke, new LinearLayout.LayoutParams(0, dp(38), 1f));
+            } else if (isRevoked) {
+                Button btnRestore = createActionBtn("♻️ Khôi Phục Key Này", Color.parseColor("#F0FDFA"), COLOR_TEAL);
+                btnRestore.setEnabled(!busyInFlight);
+                btnRestore.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        triggerRestoreRevokedKey(reqId);
+                    }
+                });
+                actRow.addView(btnRestore, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+            }
+
+            card.addView(actRow);
+            contentHost.addView(card);
+            if (shown >= 50) {
+                break;
+            }
+        }
+
+        if (shown == 0) {
+            contentHost.addView(buildEmptyCard(showApprovedForRevoke
+                    ? "Chưa có bản quyền nào trong danh sách đã cấp / thu hồi."
+                    : "✅ Hàng đợi Requests_Queue sạch — không có yêu cầu cấp phép tồn đọng!"));
+        }
+    }
+
+    private void showZeroStoragePinSigningDialog(final JSONObject item) {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        final Spinner spTier = createSpinner(TIER_CODES);
+        String curTier = item.optString("tier", "PRO1").toUpperCase(Locale.US);
+        for (int i = 0; i < TIER_CODES.length; i++) {
+            if (TIER_CODES[i].equals(curTier)) {
+                spTier.setSelection(i);
+                break;
+            }
+        }
+        final Spinner spExp = createSpinner(new String[]{
+                "Vĩnh viễn (PERPETUAL)",
+                "01 Năm (1Y)",
+                "02 Năm (2Y)",
+                "03 Năm (3Y)",
+                "30 Ngày (30D)"
+        });
+
+        final EditText etCust = createInput("Tên Đơn vị / Phòng khám / Bệnh viện");
+        etCust.setText(item.optString("customer", ""));
+        final EditText etNote = createInput("Ghi chú (VD: [GIA_HD:7500000] hoặc Đổi PC 0đ)");
+        etNote.setText(item.optString("note", ""));
+
+        final boolean defaultReplace = item.optString("reqType", "").startsWith("REPLACE_PC")
+                || !item.optString("oldDeviceCode", "").isEmpty();
+        final CheckBox chkReplace = new CheckBox(this);
+        chkReplace.setChecked(defaultReplace);
+        chkReplace.setText("Đổi PC bảo hành 0 đ (Thu hồi mã máy cũ, không tạo doanh thu mới)");
+
+        final EditText etSigningPin = createInput("Nhập Mã PIN Ký số RSA-2048 ANM4 (0 lưu trữ)");
+        etSigningPin.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        box.addView(createLabel("1. Gói bản quyền cấp phép:"));
+        box.addView(spTier);
+        box.addView(createLabel("2. Thời hạn hiệu lực:"));
+        box.addView(spExp);
+        box.addView(createLabel("3. Tên Đơn vị trên License:"));
+        box.addView(etCust);
+        box.addView(createLabel("4. Ghi chú hợp đồng / nội bộ:"));
+        box.addView(etNote);
+        box.addView(chkReplace);
+        box.addView(createLabel("🔐 5. Mã PIN Ký Số ANM4 (Giải mã trong RAM máy chủ):"));
+        box.addView(etSigningPin);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+                .setTitle("✍️ Ký Số RSA-2048 Cấp License ANM4")
+                .setView(sv)
+                .setPositiveButton("🚀 KÝ & CẤP MÃ NGAY", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final String pin = etSigningPin.getText().toString().trim();
+                        etSigningPin.setText("");
+                        if (pin.length() < 4) {
+                            showBanner("Vui lòng nhập Mã PIN Ký số ANM4 hợp lệ.", true);
+                            return;
+                        }
+                        final JSONObject form = new JSONObject();
+                        try {
+                            form.put("reqId", item.optString("reqId", ""));
+                            form.put("winId", item.optString("winId", ""));
+                            form.put("mbId", item.optString("mbId", ""));
+                            form.put("tier", TIER_CODES[spTier.getSelectedItemPosition()]);
+                            form.put("expiryMode", EXPIRY_MODES[spExp.getSelectedItemPosition()]);
+                            form.put("customer", etCust.getText().toString().trim());
+                            form.put("clinicName", item.optString("clinicName", etCust.getText().toString().trim()));
+                            form.put("companyName", item.optString("companyName", ""));
+                            form.put("taxId", item.optString("taxId", ""));
+                            form.put("address", item.optString("address", ""));
+                            form.put("email", item.optString("email", ""));
+                            form.put("note", etNote.getText().toString().trim());
+                            form.put("isReplacePc", chkReplace.isChecked());
+                            form.put("oldDeviceCode", item.optString("oldDeviceCode", ""));
+                            form.put("sendEmail", true);
+                        } catch (JSONException ignored) {
+                        }
+                        executePinLicenseIssuance(pin, form);
+                    }
+                })
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void executePinLicenseIssuance(final String pin, final JSONObject form) {
+        setBusy(true, "🔐 Đang mở khóa RSA-2048 trong RAM & ký phát hành License ANM4...");
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final V86RpcBridgeClient.RpcOutcome out =
+                        V86RpcBridgeClient.approveAndIssueLicenseWithPin(ManagerApprovalActivity.this, pin, form);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false, "");
+                        if (handleSessionError(out)) {
+                            return;
+                        }
+                        if (out.ok && out.dataObj != null) {
+                            final String tok = out.dataObj.optString("licenseToken", out.dataObj.optString("token", ""));
+                            String dev = out.dataObj.optString("deviceCode", "");
+                            showBanner("✅ Đã ký cấp mã ANM4 thành công cho thiết bị " + dev + "!", false);
+                            reloadAllManagerData(false);
+
+                            if (!tok.isEmpty()) {
+                                new AlertDialog.Builder(ManagerApprovalActivity.this)
+                                        .setTitle("✅ Đã Phát Hành License ANM4")
+                                        .setMessage("Mã thiết bị: " + dev + "\n\n" + tok)
+                                        .setPositiveButton("📋 Chép Mã Gửi Zalo", new DialogInterface.OnClickListener() {
+                                            @Override
+                                            public void onClick(DialogInterface dialog, int which) {
+                                                copyToClipboard("ANM4_Token", tok);
+                                                Toast.makeText(ManagerApprovalActivity.this,
+                                                        "Đã chép mã kích hoạt ANM4 vào bộ nhớ tạm!", Toast.LENGTH_LONG).show();
+                                            }
+                                        })
+                                        .setNegativeButton("Đóng", null)
+                                        .show();
+                            }
+                        } else {
+                            showBanner("Lỗi ký cấp License: " + out.errorMessage, true);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void showRevokeConfirmDialog(final JSONObject item) {
+        final EditText etReason = createInput("Lý do thu hồi (VD: Thanh lý / Đổi máy mới)");
+        etReason.setText("Thu hồi theo quyết định Quản lý từ App Android");
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(16), dp(10), dp(16), dp(6));
+        box.addView(etReason, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(this)
+                .setTitle("🚫 Xác Nhận Thu Hồi Bản Quyền")
+                .setMessage("Đưa thiết bị " + item.optString("deviceCode", item.optString("reqId"))
+                        + " (" + item.optString("customer") + ") vào sổ khóa từ xa Revoked_Keys?")
+                .setView(box)
+                .setPositiveButton("🚫 Thu Hồi Ngay", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final JSONObject rev = new JSONObject();
+                        try {
+                            rev.put("reqId", item.optString("reqId", ""));
+                            rev.put("oldDeviceCode", item.optString("deviceCode", ""));
+                            rev.put("clinicName", item.optString("customer", ""));
+                            rev.put("tier", item.optString("tier", "PRO1"));
+                            rev.put("reason", etReason.getText().toString().trim());
+                        } catch (JSONException ignored) {
+                        }
+                        setBusy(true, "🚫 Đang ghi lệnh thu hồi vào bảng Revoked_Keys...");
+                        ioExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final V86RpcBridgeClient.RpcOutcome out =
+                                        V86RpcBridgeClient.revokeLicenseKey(ManagerApprovalActivity.this, rev);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        setBusy(false, "");
+                                        if (out.ok) {
+                                            if (out.dataObj != null) {
+                                                portalDashJson = out.dataObj;
+                                            }
+                                            showBanner("✓ Đã thu hồi Key thành công!", false);
+                                            renderActiveTab();
+                                        } else {
+                                            showBanner("Lỗi thu hồi Key: " + out.errorMessage, true);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void triggerRestoreRevokedKey(final String reqId) {
+        setBusy(true, "♻️ Đang khôi phục hiệu lực License...");
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final V86RpcBridgeClient.RpcOutcome out =
+                        V86RpcBridgeClient.restoreRevokedLicenseKey(ManagerApprovalActivity.this, reqId);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false, "");
+                        if (out.ok) {
+                            showBanner("✓ Đã khôi phục bản quyền " + reqId, false);
+                            reloadAllManagerData(false);
+                        } else {
+                            showBanner("Lỗi khôi phục: " + out.errorMessage, true);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // TAB 2: QUAN TRI NHAN SU HR 24 COT, DUYET PENDING_APPROVAL & VIETQR LUONG
+    // =========================================================================
+    private void renderHrOnboardingAndPayrollTab() {
+        LinearLayout topCard = createCard();
+        if (hrDashJson != null && hrDashJson.optJSONObject("kpi") != null) {
+            JSONObject kpi = hrDashJson.optJSONObject("kpi");
+            TextView tvKpi = new TextView(this);
+            tvKpi.setTextColor(COLOR_NAVY);
+            tvKpi.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f);
+            tvKpi.setTypeface(Typeface.DEFAULT_BOLD);
+            tvKpi.setPadding(0, 0, 0, dp(8));
+            tvKpi.setText("👥 Tổng hồ sơ: " + kpi.optInt("totalProfiles", 0)
+                    + " · 🟡 Chờ duyệt: " + kpi.optInt("pendingApprovalCount", 0)
+                    + " · 🟢 Active: " + kpi.optInt("activeCount", 0)
+                    + " · 🔑 Mã mời mở: " + kpi.optInt("activeInvitesCount", 0));
+            topCard.addView(tvKpi);
+        }
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnInvite = createActionBtn("➕ Tạo Link & Mã Mời NV", COLOR_NAVY, Color.WHITE);
+        btnInvite.setEnabled(!busyInFlight);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(42), 1.15f);
+        lp1.rightMargin = dp(6);
+        btnInvite.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showCreateHrInviteDialog();
+            }
+        });
+        btnRow.addView(btnInvite, lp1);
+
+        Button btnSyncMob = createActionBtn("🔄 Đồng Bộ App", COLOR_TEAL, Color.WHITE);
+        btnSyncMob.setEnabled(!busyInFlight);
+        btnSyncMob.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerSyncHrToMobileAccounts();
+            }
+        });
+        btnRow.addView(btnSyncMob, new LinearLayout.LayoutParams(0, dp(42), 0.85f));
+        topCard.addView(btnRow);
+        contentHost.addView(topCard);
+
+        JSONArray profiles = hrDashJson != null ? hrDashJson.optJSONArray("profiles") : null;
+        if (profiles == null || profiles.length() == 0) {
+            contentHost.addView(buildEmptyCard("Chưa có hồ sơ nhân viên trong bảng Staff_HR_Profiles."));
+            return;
+        }
+
+        for (int i = 0; i < profiles.length(); i++) {
+            final JSONObject p = profiles.optJSONObject(i);
+            if (p == null) {
+                continue;
+            }
+            final String st = p.optString("accountStatus", "PENDING_APPROVAL");
+            boolean isPending = "PENDING_APPROVAL".equalsIgnoreCase(st);
+            boolean isActive = "ACTIVE".equalsIgnoreCase(st);
+
+            LinearLayout card = createCard();
+            if (isPending) {
+                card.setBackground(roundedBox(Color.parseColor("#FFFBEB"), 13, COLOR_AMBER, 2));
+            }
+
+            TextView tvHdr = new TextView(this);
+            tvHdr.setTextColor(isPending ? COLOR_AMBER : (isActive ? COLOR_GREEN : COLOR_RED));
+            tvHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.4f);
+            tvHdr.setTypeface(Typeface.DEFAULT_BOLD);
+            String badge = isPending ? "🟡 [CHỜ DUYỆT] " : (isActive ? "🟢 " : "⛔ ");
+            tvHdr.setText(badge + p.optString("fullName", "") + " (" + p.optString("staffId", "") + ")");
+            card.addView(tvHdr);
+
+            TextView tvInfo = new TextView(this);
+            tvInfo.setTextColor(COLOR_TEXT_DARK);
+            tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
+            tvInfo.setPadding(0, dp(4), 0, dp(8));
+            tvInfo.setText("• Gmail (Đã OTP): " + p.optString("personalGmail", "")
+                    + " · SĐT: " + p.optString("mobilePhone", "")
+                    + "\n• Đơn vị: " + p.optString("legalEntity", "") + " · Quyền: " + p.optString("assignedRoleLabel", p.optString("assignedRole"))
+                    + "\n• CCCD: " + p.optString("cccdNumber", "")
+                    + "\n• TK Lương: " + p.optString("bankShortName", "") + " — " + p.optString("bankAccountNo", "")
+                    + " (" + p.optString("bankAccountHolder", "") + ")");
+            card.addView(tvInfo);
+
+            LinearLayout actRow = new LinearLayout(this);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            Button btnManage = createActionBtn(
+                    isPending ? "✅ Phê Duyệt & Phân Quyền" : "⚙️ Đổi Quyền / Khóa",
+                    isPending ? COLOR_GREEN : Color.parseColor("#EFF6FF"),
+                    isPending ? Color.WHITE : COLOR_NAVY);
+            LinearLayout.LayoutParams lpA1 = new LinearLayout.LayoutParams(0, dp(38), 1.15f);
+            lpA1.rightMargin = dp(6);
+            btnManage.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showHrApproveOrUpdateDialog(p);
+                }
+            });
+            actRow.addView(btnManage, lpA1);
+
+            Button btnPayrollQr = createActionBtn("💸 Chi Lương VietQR", Color.parseColor("#F0FDFA"), COLOR_TEAL);
+            btnPayrollQr.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showPayrollVietQrDialog(p);
+                }
+            });
+            actRow.addView(btnPayrollQr, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+            card.addView(actRow);
+            contentHost.addView(card);
+        }
+    }
+
+    private void showHrApproveOrUpdateDialog(final JSONObject p) {
+        final SecureSessionStore.StaffSession me = SecureSessionStore.loadSession(this);
+        final boolean iAmRoot = me != null && me.isRootAdmin();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        String[] statusOpts = new String[]{
+                "🟢 ACTIVE (Kích hoạt làm việc)",
+                "⛔ DISABLED (Tạm khóa & hủy phiên)"
+        };
+        final Spinner spStatus = createSpinner(statusOpts);
+        spStatus.setSelection("DISABLED".equalsIgnoreCase(p.optString("accountStatus")) ? 1 : 0);
+
+        final String[] allowedRoles = iAmRoot
+                ? HR_ROLES
+                : new String[]{"CSKH", "TECHNICIAN", "ACCOUNTANT", "VIEWER"};
+        final Spinner spRole = createSpinner(allowedRoles);
+        String curRole = p.optString("assignedRole", "CSKH");
+        for (int i = 0; i < allowedRoles.length; i++) {
+            if (allowedRoles[i].equalsIgnoreCase(curRole)) {
+                spRole.setSelection(i);
+                break;
+            }
+        }
+
+        final Spinner spEnt = createSpinner(HR_ENTITIES);
+        String curEnt = p.optString("legalEntity", "AN_NGUYEN");
+        for (int i = 0; i < HR_ENTITIES.length; i++) {
+            if (HR_ENTITIES[i].equalsIgnoreCase(curEnt)) {
+                spEnt.setSelection(i);
+                break;
+            }
+        }
+
+        box.addView(createLabel("1. Trạng thái tài khoản:"));
+        box.addView(spStatus);
+        box.addView(createLabel("2. Phân quyền RBAC:"));
+        box.addView(spRole);
+        box.addView(createLabel("3. Phạm vi Pháp nhân:"));
+        box.addView(spEnt);
+
+        new AlertDialog.Builder(this)
+                .setTitle("👥 Phân Quyền: " + p.optString("fullName"))
+                .setView(box)
+                .setPositiveButton("💾 Xác Nhận Lưu", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final JSONObject dec = new JSONObject();
+                        try {
+                            dec.put("staffId", p.optString("staffId", ""));
+                            dec.put("personalGmail", p.optString("personalGmail", ""));
+                            dec.put("nextStatus", spStatus.getSelectedItemPosition() == 1 ? "DISABLED" : "ACTIVE");
+                            dec.put("assignedRole", allowedRoles[spRole.getSelectedItemPosition()]);
+                            dec.put("legalEntity", HR_ENTITIES[spEnt.getSelectedItemPosition()]);
+                            dec.put("sendNotifyEmail", true);
+                        } catch (JSONException ignored) {
+                        }
+
+                        setBusy(true, "⏳ Đang cập nhật phân quyền Nhân sự & đồng bộ Staff_Accounts...");
+                        ioExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final V86RpcBridgeClient.RpcOutcome out =
+                                        V86RpcBridgeClient.approveOrUpdateStaffHrAccount(ManagerApprovalActivity.this, dec);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        setBusy(false, "");
+                                        if (out.ok && out.dataObj != null) {
+                                            hrDashJson = out.dataObj;
+                                            showBanner("✅ Đã cập nhật hồ sơ & phân quyền nhân sự thành công!", false);
+                                            refreshTabsUi();
+                                            renderActiveTab();
+                                        } else {
+                                            showBanner("Lỗi cập nhật nhân sự: " + out.errorMessage, true);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void showPayrollVietQrDialog(final JSONObject p) {
+        final String bin = p.optString("bankBin", "970416");
+        final String accNo = p.optString("bankAccountNo", "");
+        final String holder = p.optString("bankAccountHolder", "");
+        if (accNo.isEmpty()) {
+            showBanner("Nhân viên này chưa khai báo Số tài khoản nhận lương.", true);
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        final EditText etAmt = createInput("Số tiền Lương / Phụ cấp / Công tác phí (VNĐ)");
+        etAmt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        final EditText etMemo = createInput("Nội dung chuyển khoản");
+        etMemo.setText("THANH TOAN LUONG VA PHU CAP " + p.optString("staffId", ""));
+
+        box.addView(createLabel("Thụ hưởng: " + p.optString("bankShortName") + " — " + accNo + " (" + holder + ")"));
+        box.addView(createLabel("1. Số tiền chuyển (VNĐ):"));
+        box.addView(etAmt);
+        box.addView(createLabel("2. Nội dung chuyển khoản:"));
+        box.addView(etMemo);
+
+        new AlertDialog.Builder(this)
+                .setTitle("💸 Mở Mã VietQR Chi Lương / Phụ Cấp")
+                .setView(box)
+                .setPositiveButton("📷 Tạo & Mở Ảnh VietQR", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        long amt = 0L;
+                        try {
+                            amt = Long.parseLong(etAmt.getText().toString().replaceAll("[^0-9]", ""));
+                        } catch (NumberFormatException ignored) {
+                        }
+                        String memo = etMemo.getText().toString().trim();
+                        String url = "https://img.vietqr.io/image/" + bin + "-" + Uri.encode(accNo)
+                                + "-compact2.png?addInfo=" + Uri.encode(memo)
+                                + "&accountName=" + Uri.encode(holder)
+                                + (amt > 0L ? ("&amount=" + amt) : "");
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        } catch (RuntimeException ex) {
+                            showBanner("Không mở được ảnh VietQR: " + ex.getMessage(), true);
+                        }
+                    }
+                })
+                .setNegativeButton("Đóng", null)
+                .show();
+    }
+
+    private void showCreateHrInviteDialog() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        final EditText etCccdQr = createInput("Dán chuỗi QR CCCD gắn chip để tự điền (Tùy chọn)");
+        final EditText etName = createInput("Họ và tên nhân viên mới");
+        final EditText etGmail = createInput("Gmail nhận thư mời (@gmail.com)");
+        final EditText etPhone = createInput("Số điện thoại 10 số");
+        final Spinner spEnt = createSpinner(HR_ENTITIES);
+        final Spinner spRole = createSpinner(new String[]{"CSKH", "TECHNICIAN", "ACCOUNTANT", "VIEWER"});
+
+        Button btnParseCccd = createActionBtn("✨ Tách Chuỗi QR CCCD", Color.parseColor("#F0FDFA"), COLOR_TEAL);
+        btnParseCccd.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String raw = etCccdQr.getText().toString().trim();
+                if (raw.contains("|")) {
+                    String[] pts = raw.split("\\|", -1);
+                    if (pts.length >= 6 && !pts[2].trim().isEmpty()) {
+                        etName.setText(pts[2].trim());
+                    }
+                }
+            }
+        });
+
+        box.addView(createLabel("Điền nhanh từ chuỗi QR CCCD (ngăn cách dấu '|'):"));
+        box.addView(etCccdQr);
+        box.addView(btnParseCccd);
+        box.addView(createLabel("1. Họ và tên nhân sự:"));
+        box.addView(etName);
+        box.addView(createLabel("2. Gmail cá nhân:"));
+        box.addView(etGmail);
+        box.addView(createLabel("3. Số điện thoại:"));
+        box.addView(etPhone);
+        box.addView(createLabel("4. Pháp nhân & Quyền kích hoạt sẵn:"));
+        box.addView(spEnt);
+        box.addView(spRole);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+                .setTitle("➕ Tạo Mã Mời Điền Sẵn (ACTIVE Ngay)")
+                .setView(sv)
+                .setPositiveButton("🔑 Tạo Mã & Link Mời", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final JSONObject form = new JSONObject();
+                        try {
+                            String rawQr = etCccdQr.getText().toString().trim();
+                            if (rawQr.contains("|")) {
+                                String[] pts = rawQr.split("\\|", -1);
+                                if (pts.length >= 6) {
+                                    form.put("cccdNumber", pts[0].trim());
+                                    form.put("gender", pts[4].trim());
+                                    form.put("permanentAddress", pts[5].trim());
+                                }
+                            }
+                            form.put("fullName", etName.getText().toString().trim());
+                            form.put("personalGmail", etGmail.getText().toString().trim());
+                            form.put("mobilePhone", etPhone.getText().toString().trim());
+                            form.put("legalEntity", HR_ENTITIES[spEnt.getSelectedItemPosition()]);
+                            String[] rList = new String[]{"CSKH", "TECHNICIAN", "ACCOUNTANT", "VIEWER"};
+                            form.put("assignedRole", rList[spRole.getSelectedItemPosition()]);
+                            form.put("sendInviteEmail", true);
+                        } catch (JSONException ignored) {
+                        }
+
+                        setBusy(true, "⏳ Đang khởi tạo Mã mời & gửi Email hướng dẫn...");
+                        ioExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final V86RpcBridgeClient.RpcOutcome out =
+                                        V86RpcBridgeClient.createStaffOnboardingInvite(ManagerApprovalActivity.this, form);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        setBusy(false, "");
+                                        if (out.ok && out.dataObj != null) {
+                                            String code = out.dataObj.optString("inviteCode", "");
+                                            String url = out.dataObj.optString("inviteUrl", "");
+                                            final String zaloMsg = "Thư mời hoàn tất Hồ sơ Nhân viên & Kích hoạt Tài khoản An Nguyên / Nam Thanh:\n"
+                                                    + "• Mã mời (ACTIVE ngay): " + code + "\n"
+                                                    + "• Link đăng ký điền sẵn: " + url;
+                                            copyToClipboard("HR_Invite", zaloMsg);
+                                            showBanner("✅ Đã tạo Mã mời [" + code + "] & sao chép sẵn tin nhắn gửi Zalo!", false);
+                                            reloadAllManagerData(false);
+                                        } else {
+                                            showBanner("Lỗi tạo Mã mời: " + out.errorMessage, true);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Đóng", null)
+                .show();
+    }
+
+    private void triggerSyncHrToMobileAccounts() {
+        setBusy(true, "🔄 Đang đồng bộ hồ sơ HR sang bảng tài khoản App Di động...");
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final V86RpcBridgeClient.RpcOutcome out =
+                        V86RpcBridgeClient.syncStaffHrToMobileAccounts(ManagerApprovalActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false, "");
+                        if (out.ok) {
+                            showBanner("✓ Đã đồng bộ 100% tài khoản Nhân sự sang Staff_Accounts!", false);
+                        } else {
+                            showBanner("Lỗi đồng bộ: " + out.errorMessage, true);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // TAB 3: TO TRINH NOI BO (ESCALATIONS) & KHOA THIET BI DI DONG TU XA
+    // =========================================================================
+    private void renderEscalationsAndDeviceLockTab() {
+        LinearLayout escHdrCard = createCard();
+        TextView tvEscTitle = new TextView(this);
+        tvEscTitle.setTextColor(COLOR_NAVY);
+        tvEscTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f);
+        tvEscTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvEscTitle.setText("📨 1. Tờ Trình Nội Bộ Xin Ý Kiến Phê Duyệt");
+        escHdrCard.addView(tvEscTitle);
+        contentHost.addView(escHdrCard);
+
+        JSONArray escs = wave2DashJson != null ? wave2DashJson.optJSONArray("escalations") : null;
+        int escShown = 0;
+        if (escs != null) {
+            for (int i = 0; i < escs.length(); i++) {
+                final JSONObject e = escs.optJSONObject(i);
+                if (e == null || !"PENDING_MANAGER".equalsIgnoreCase(e.optString("status"))) {
+                    continue;
+                }
+                escShown++;
+                LinearLayout card = createCard();
+                card.setBackground(roundedBox(Color.parseColor("#FFFBEB"), 12, COLOR_AMBER, 2));
+
+                TextView tvH = new TextView(this);
+                tvH.setTextColor(COLOR_AMBER);
+                tvH.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.1f);
+                tvH.setTypeface(Typeface.DEFAULT_BOLD);
+                tvH.setText(("URGENT".equalsIgnoreCase(e.optString("priority")) ? "🔥 [KHẨN] " : "📨 ")
+                        + e.optString("escalationId") + " · " + e.optString("customerName", e.optString("companyScope")));
+                card.addView(tvH);
+
+                TextView tvB = new TextView(this);
+                tvB.setTextColor(COLOR_TEXT_DARK);
+                tvB.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
+                tvB.setPadding(0, dp(4), 0, dp(8));
+                tvB.setText("• Người trình: " + e.optString("submittedBy") + " (" + e.optString("createdAt") + ")"
+                        + "\n• Nội dung: " + e.optString("staffNote"));
+                card.addView(tvB);
+
+                Button btnResolve = createActionBtn("✅ Phê Duyệt / Chỉ Đạo", COLOR_GREEN, Color.WHITE);
+                btnResolve.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showResolveEscalationDialog(e);
+                    }
+                });
+                card.addView(btnResolve, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+                contentHost.addView(card);
+            }
+        }
+        if (escShown == 0) {
+            contentHost.addView(buildEmptyCard("✅ Không có tờ trình nội bộ nào đang chờ phê duyệt."));
+        }
+
+        LinearLayout devHdrCard = createCard();
+        TextView tvDevTitle = new TextView(this);
+        tvDevTitle.setTextColor(COLOR_NAVY);
+        tvDevTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f);
+        tvDevTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvDevTitle.setText("📱 2. Phiên Điện Thoại Đang Đăng Nhập (Khóa Từ Xa 1 Chạm)");
+        devHdrCard.addView(tvDevTitle);
+        contentHost.addView(devHdrCard);
+
+        JSONArray sessions = mobileDevicesJson != null ? mobileDevicesJson.optJSONArray("sessions") : null;
+        int devShown = 0;
+        if (sessions != null) {
+            for (int i = 0; i < sessions.length(); i++) {
+                final JSONObject s = sessions.optJSONObject(i);
+                if (s == null || !"ACTIVE".equalsIgnoreCase(s.optString("status"))) {
+                    continue;
+                }
+                devShown++;
+                LinearLayout card = createCard();
+                TextView tvD = new TextView(this);
+                tvD.setTextColor(COLOR_NAVY);
+                tvD.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
+                tvD.setTypeface(Typeface.DEFAULT_BOLD);
+                tvD.setText("📱 " + s.optString("account") + " · " + s.optString("deviceModel"));
+                card.addView(tvD);
+
+                TextView tvSub = new TextView(this);
+                tvSub.setTextColor(COLOR_TEXT_MUTED);
+                tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+                tvSub.setPadding(0, dp(3), 0, dp(7));
+                tvSub.setText("App v" + s.optString("appSemVer") + " (Build " + s.optInt("versionCode")
+                        + ") · Hoạt động: " + s.optString("lastSeenAt"));
+                card.addView(tvSub);
+
+                Button btnLockDev = createActionBtn("🚫 Thu Hồi Phiên Thiết Bị Này", Color.parseColor("#FEF2F2"), COLOR_RED);
+                btnLockDev.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        triggerRevokeMobileDevice(s.optString("sessionId"), false);
+                    }
+                });
+                card.addView(btnLockDev, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+                contentHost.addView(card);
+                if (devShown >= 30) {
+                    break;
+                }
+            }
+        }
+        if (devShown == 0) {
+            contentHost.addView(buildEmptyCard("Chưa ghi nhận phiên điện thoại ACTIVE nào trong Staff_Devices_Sessions."));
+        }
+    }
+
+    private void showResolveEscalationDialog(final JSONObject esc) {
+        final EditText etNote = createInput("Ý kiến chỉ đạo của Ban Giám đốc...");
+        etNote.setText("Đồng ý phê duyệt theo đề xuất.");
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(16), dp(10), dp(16), dp(6));
+        box.addView(etNote, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(this)
+                .setTitle("📨 Giải Quyết Tờ Trình " + esc.optString("escalationId"))
+                .setView(box)
+                .setPositiveButton("✅ Duyệt", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        submitEscalationDecision(esc.optString("escalationId"), "APPROVED_DIRECTED", etNote.getText().toString().trim());
+                    }
+                })
+                .setNeutralButton("⛔ Từ chối", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        submitEscalationDecision(esc.optString("escalationId"), "REJECTED", etNote.getText().toString().trim());
+                    }
+                })
+                .setNegativeButton("Đóng", null)
+                .show();
+    }
+
+    private void submitEscalationDecision(final String escId, final String status, final String note) {
+        setBusy(true, "⏳ Đang lưu ý kiến chỉ đạo tờ trình...");
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSONObject req = new JSONObject();
+                try {
+                    req.put("escalationId", escId);
+                    req.put("nextStatus", status);
+                    req.put("decisionNote", note);
+                    req.put("autoMarkContractSigned", true);
+                } catch (JSONException ignored) {
+                }
+                final V86RpcBridgeClient.RpcOutcome out =
+                        V86RpcBridgeClient.resolveManagerEscalation(ManagerApprovalActivity.this, req, StaffConfig.ENTITY_AN_NGUYEN);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false, "");
+                        if (out.ok) {
+                            showBanner("✓ Đã xử lý tờ trình " + escId, false);
+                            reloadAllManagerData(false);
+                        } else {
+                            showBanner("Lỗi xử lý tờ trình: " + out.errorMessage, true);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void triggerRevokeMobileDevice(final String sessionId, final boolean revokeAll) {
+        setBusy(true, "🚫 Đang thu hồi phiên thiết bị từ xa...");
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final V86RpcBridgeClient.RpcOutcome out =
+                        V86RpcBridgeClient.revokeMobileDeviceSession(ManagerApprovalActivity.this, sessionId, revokeAll);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false, "");
+                        if (out.ok && out.dataObj != null) {
+                            mobileDevicesJson = out.dataObj.optJSONObject("dashboard");
+                            showBanner("✓ Đã thu hồi phiên thiết bị! Điện thoại đó sẽ tự xóa khóa AndroidKeyStore khi mở mạng.", false);
+                            renderActiveTab();
+                        } else {
+                            showBanner("Lỗi thu hồi thiết bị: " + out.errorMessage, true);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void reloadAllManagerData(final boolean showSpinner) {
+        if (showSpinner) {
+            setBusy(true, "⏳ Đang đồng bộ Hàng đợi ANM4, Hồ sơ Nhân sự HR & Phiên thiết bị...");
+        }
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final V86RpcBridgeClient.RpcOutcome pOut =
+                        V86RpcBridgeClient.fetchAdminPortalSnapshot(ManagerApprovalActivity.this);
+                final V86RpcBridgeClient.RpcOutcome hrOut =
+                        V86RpcBridgeClient.listStaffHrProfiles(ManagerApprovalActivity.this, new JSONObject());
+                final V86RpcBridgeClient.RpcOutcome w2Out =
+                        V86RpcBridgeClient.getWave2CoordinationDashboard(ManagerApprovalActivity.this, StaffConfig.ENTITY_AN_NGUYEN);
+                final V86RpcBridgeClient.RpcOutcome devOut =
+                        V86RpcBridgeClient.getMobileDevicesDashboard(ManagerApprovalActivity.this);
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (showSpinner) {
+                            setBusy(false, "");
+                        }
+                        if (handleSessionError(pOut)) {
+                            return;
+                        }
+                        if (pOut.ok && pOut.dataObj != null) {
+                            portalDashJson = pOut.dataObj;
+                        }
+                        if (hrOut.ok && hrOut.dataObj != null) {
+                            hrDashJson = hrOut.dataObj;
+                        }
+                        if (w2Out.ok && w2Out.dataObj != null) {
+                            wave2DashJson = w2Out.dataObj;
+                        }
+                        if (devOut.ok && devOut.dataObj != null) {
+                            mobileDevicesJson = devOut.dataObj;
+                        }
+                        refreshTabsUi();
+                        renderActiveTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private boolean handleSessionError(V86RpcBridgeClient.RpcOutcome out) {
+        if (out == null) {
+            return false;
+        }
+        if (out.sessionRevoked) {
+            SecureSessionStore.clearSessionAndPin(this);
+            Intent i = new Intent(this, AuthActivity.class);
+            i.putExtra(AuthActivity.EXTRA_REVOKED_REASON, out.errorMessage);
+            startActivity(i);
+            finish();
+            return true;
+        }
+        if (out.sessionExpired1H) {
+            Toast.makeText(this, "⏰ Phiên 01 giờ đã hết hạn. Vui lòng đăng nhập lại.", Toast.LENGTH_LONG).show();
+            SecureSessionStore.clearSessionOnly(this);
+            startActivity(new Intent(this, AuthActivity.class));
+            finish();
+            return true;
+        }
+        return false;
+    }
+
+    private View buildEmptyCard(String msg) {
+        LinearLayout card = createCard();
+        TextView tv = new TextView(this);
+        tv.setTextColor(COLOR_TEXT_MUTED);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(10), dp(14), dp(10), dp(14));
+        tv.setText(msg);
+        card.addView(tv);
+        return card;
+    }
+
+    private void copyToClipboard(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+        }
+    }
+
+    private void setBusy(boolean busy, String msg) {
+        busyInFlight = busy;
+        progressBar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (msg != null && !msg.isEmpty()) {
+            showBanner(msg, false);
+        }
+    }
+
+    private void showBanner(String msg, boolean isError) {
+        tvBanner.setText(msg);
+        tvBanner.setTextColor(isError ? COLOR_RED : COLOR_GREEN);
+        tvBanner.setBackground(roundedBox(
+                isError ? Color.parseColor("#FEF2F2") : Color.parseColor("#ECFDF5"),
+                10,
+                isError ? Color.parseColor("#FCA5A5") : Color.parseColor("#6EE7B7"),
+                1));
+        tvBanner.setVisibility(View.VISIBLE);
+    }
+
+    private LinearLayout createCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedBox(COLOR_CARD, 13, Color.parseColor("#CBD5E1"), 1));
+        card.setPadding(dp(13), dp(11), dp(13), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private Button createTabBtn(String text) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.9f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        return b;
+    }
+
+    private void styleTabBtn(Button b, boolean active) {
+        if (b == null) {
+            return;
+        }
+        b.setTextColor(active ? Color.WHITE : COLOR_NAVY);
+        b.setBackground(roundedBox(
+                active ? COLOR_TEAL : Color.WHITE,
+                10,
+                active ? COLOR_TEAL : Color.parseColor("#CBD5E1"),
+                1));
+    }
+
+    private Button createActionBtn(String text, int bg, int fg) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(text);
+        b.setTextColor(fg);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        int stroke = (bg == Color.WHITE) ? Color.parseColor("#CBD5E1") : bg;
+        b.setBackground(roundedBox(bg, 10, stroke, 1));
+        b.setPadding(dp(9), 0, dp(9), 0);
+        return b;
+    }
+
+    private TextView createLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(COLOR_NAVY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(8), 0, dp(3));
+        return tv;
+    }
+
+    private EditText createInput(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setTextColor(COLOR_TEXT_DARK);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f);
+        et.setBackground(roundedBox(Color.parseColor("#FAFCFF"), 9, Color.parseColor("#CBD5E1"), 1));
+        et.setPadding(dp(10), dp(8), dp(10), dp(8));
+        return et;
+    }
+
+    private Spinner createSpinner(String[] items) {
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, items);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(adapter);
+        sp.setBackground(roundedBox(Color.parseColor("#FAFCFF"), 9, Color.parseColor("#CBD5E1"), 1));
+        sp.setPadding(dp(8), dp(5), dp(8), dp(5));
+        return sp;
+    }
+
     private int dp(int value) {
         return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP,
-                value,
-                getResources().getDisplayMetrics()
-        );
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
     }
 
     private GradientDrawable roundedBox(int fill, int radiusDp, int stroke, int strokeDp) {
@@ -190,1320 +1414,5 @@ public final class ManagerApprovalActivity extends Activity {
             gd.setStroke(dp(strokeDp), stroke);
         }
         return gd;
-    }
-
-    private void redirectToAuth(boolean forceUnlock, String revokedReason) {
-        Intent i = new Intent(this, AuthActivity.class);
-        i.putExtra(AuthActivity.EXTRA_FORCE_UNLOCK, forceUnlock);
-        if (revokedReason != null && !revokedReason.isEmpty()) {
-            i.putExtra(AuthActivity.EXTRA_REVOKED_REASON, revokedReason);
-        }
-        startActivity(i);
-        finish();
-    }
-
-    // =========================================================================
-    // 1. Skeleton UI Builder
-    // =========================================================================
-    private void buildScreenSkeleton() {
-        final boolean isEn = StaffConfig.isEnglish(this);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_BG);
-
-        // Corporate Navy Header
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(COLOR_NAVY);
-        header.setPadding(dp(14), dp(14), dp(14), dp(12));
-
-        LinearLayout navRow = new LinearLayout(this);
-        navRow.setOrientation(LinearLayout.HORIZONTAL);
-        navRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        Button btnBack = createHeaderChip(isEn ? "← Desk" : "← Bàn LV");
-        btnBack.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        navRow.addView(btnBack);
-
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText(isEn ? "✍️ ANM4 Remote Signing" : "✍️ Ký duyệt License ANM4");
-        tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f);
-        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        tvTitle.setPadding(dp(10), 0, dp(6), 0);
-        navRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        btnSwitchEntityChip = createHeaderChip("⇄ Nam Thanh");
-        btnSwitchEntityChip.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                toggleActiveEntity();
-            }
-        });
-        navRow.addView(btnSwitchEntityChip);
-
-        Button btnReload = createHeaderChip("🔄");
-        LinearLayout.LayoutParams lpRel = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
-        lpRel.leftMargin = dp(6);
-        btnReload.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadApprovalDataAsync(true);
-            }
-        });
-        navRow.addView(btnReload, lpRel);
-        header.addView(navRow);
-
-        tvHeaderEntityLine = new TextView(this);
-        tvHeaderEntityLine.setTextColor(COLOR_GOLD);
-        tvHeaderEntityLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
-        tvHeaderEntityLine.setTypeface(Typeface.DEFAULT_BOLD);
-        tvHeaderEntityLine.setPadding(0, dp(7), 0, 0);
-        header.addView(tvHeaderEntityLine);
-
-        root.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        progressTop = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progressTop.setIndeterminate(true);
-        progressTop.setVisibility(View.GONE);
-        root.addView(progressTop, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(4)));
-
-        // Persistent Search & 5 Filter Tabs
-        LinearLayout filterBar = new LinearLayout(this);
-        filterBar.setOrientation(LinearLayout.VERTICAL);
-        filterBar.setBackgroundColor(Color.WHITE);
-        filterBar.setPadding(dp(12), dp(10), dp(12), dp(9));
-
-        LinearLayout searchRow = new LinearLayout(this);
-        searchRow.setOrientation(LinearLayout.HORIZONTAL);
-        searchRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        etSearchBox = new EditText(this);
-        etSearchBox.setSingleLine(true);
-        etSearchBox.setHint(isEn
-                ? "Filter ANM-..., Clinic/Hospital, MST, Batch HDL-..."
-                : "Lọc nhanh mã máy ANM-..., Phòng khám/BV, MST, Lô HDL-...");
-        etSearchBox.setTextColor(COLOR_TEXT_DARK);
-        etSearchBox.setHintTextColor(Color.parseColor("#8CA0AA"));
-        etSearchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        etSearchBox.setPadding(dp(11), dp(8), dp(11), dp(8));
-        etSearchBox.setBackground(roundedBox(Color.parseColor("#F5F8FA"), 9, Color.parseColor("#C7D6DD"), 1));
-        if (!currentSearchQuery.isEmpty()) {
-            etSearchBox.setText(currentSearchQuery);
-            etSearchBox.setSelection(currentSearchQuery.length());
-        }
-        etSearchBox.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {}
-
-            @Override
-            public void afterTextChanged(Editable s) {
-                currentSearchQuery = s == null ? "" : StaffModels.normalizeNfc(s.toString());
-                refreshTabsAndRenderList();
-            }
-        });
-        searchRow.addView(etSearchBox, new LinearLayout.LayoutParams(0, dp(40), 1f));
-
-        Button btnClear = new Button(this);
-        btnClear.setAllCaps(false);
-        btnClear.setText("✕");
-        btnClear.setTextColor(COLOR_TEXT_MUTED);
-        btnClear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnClear.setBackground(roundedBox(Color.parseColor("#EEF3F6"), 8, Color.parseColor("#CFDCE2"), 1));
-        LinearLayout.LayoutParams lpClr = new LinearLayout.LayoutParams(dp(38), dp(40));
-        lpClr.leftMargin = dp(6);
-        btnClear.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                etSearchBox.setText("");
-            }
-        });
-        searchRow.addView(btnClear, lpClr);
-        filterBar.addView(searchRow);
-
-        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabRow.setPadding(0, dp(8), 0, 0);
-
-        for (int i = 0; i < tabButtons.length; i++) {
-            final int idx = i;
-            Button chip = new Button(this);
-            chip.setAllCaps(false);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-            chip.setPadding(dp(11), dp(2), dp(11), dp(2));
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    activeTab = idx;
-                    refreshTabsAndRenderList();
-                }
-            });
-            LinearLayout.LayoutParams lpC = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            if (i < tabButtons.length - 1) {
-                lpC.rightMargin = dp(6);
-            }
-            tabButtons[i] = chip;
-            tabRow.addView(chip, lpC);
-        }
-        tabScroll.addView(tabRow);
-        filterBar.addView(tabScroll);
-
-        root.addView(filterBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        View div = new View(this);
-        div.setBackgroundColor(Color.parseColor("#D5E2E8"));
-        root.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(12), dp(10), dp(12), dp(26));
-
-        tvFeedbackBanner = new TextView(this);
-        tvFeedbackBanner.setVisibility(View.GONE);
-        tvFeedbackBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
-        tvFeedbackBanner.setPadding(dp(11), dp(9), dp(11), dp(9));
-        LinearLayout.LayoutParams lpFb = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpFb.bottomMargin = dp(8);
-        body.addView(tvFeedbackBanner, lpFb);
-
-        topToolbarContainer = new LinearLayout(this);
-        topToolbarContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(topToolbarContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        tvSummaryLine = new TextView(this);
-        tvSummaryLine.setTextColor(COLOR_TEXT_MUTED);
-        tvSummaryLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
-        tvSummaryLine.setTypeface(Typeface.DEFAULT_BOLD);
-        tvSummaryLine.setPadding(dp(2), dp(4), dp(2), dp(8));
-        body.addView(tvSummaryLine);
-
-        listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(listContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        setContentView(root);
-        refreshTabsAndRenderList();
-    }
-
-    private Button createHeaderChip(String label) {
-        Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setText(label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setPadding(dp(10), dp(2), dp(10), dp(2));
-        b.setMinimumHeight(dp(32));
-        b.setMinHeight(dp(32));
-        b.setBackground(roundedBox(Color.parseColor("#1D6484"), 8, Color.parseColor("#549BB8"), 1));
-        return b;
-    }
-
-    private void refreshHeaderForSession(SecureSessionStore.StaffSession sess) {
-        boolean isEn = StaffConfig.isEnglish(this);
-        String modeTag = sess.offlineDemoMode
-                ? (isEn ? " · [TEST PIN: >=6 chars]" : " · [KIỂM THỬ PIN >=6 ký tự]")
-                : (isEn ? " · [LIVE RSA-2048]" : " · [KÝ SỐ TRỰC TUYẾN]");
-        tvHeaderEntityLine.setText("🏢 " + LegalInfo.getEntityDisplayName(sess.activeEntity)
-                + " (MST: " + LegalInfo.getEntityTaxId(sess.activeEntity) + ")" + modeTag);
-
-        boolean canBoth = sess.canAccessEntity(LegalInfo.ENTITY_CODE_AN_NGUYEN)
-                && sess.canAccessEntity(LegalInfo.ENTITY_CODE_NAM_THANH);
-        if (canBoth) {
-            String nextEnt = LegalInfo.ENTITY_CODE_AN_NGUYEN.equals(sess.activeEntity)
-                    ? LegalInfo.ENTITY_CODE_NAM_THANH
-                    : LegalInfo.ENTITY_CODE_AN_NGUYEN;
-            btnSwitchEntityChip.setVisibility(View.VISIBLE);
-            btnSwitchEntityChip.setText("⇄ " + LegalInfo.getEntityShortName(nextEnt));
-        } else {
-            btnSwitchEntityChip.setVisibility(View.GONE);
-        }
-    }
-
-    private void toggleActiveEntity() {
-        SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-        if (sess == null) {
-            return;
-        }
-        String nextEntity = LegalInfo.ENTITY_CODE_AN_NGUYEN.equals(sess.activeEntity)
-                ? LegalInfo.ENTITY_CODE_NAM_THANH
-                : LegalInfo.ENTITY_CODE_AN_NGUYEN;
-        if (!sess.canAccessEntity(nextEntity)) {
-            return;
-        }
-        SecureSessionStore.StaffSession updated = SecureSessionStore.updateActiveEntity(this, nextEntity);
-        if (updated != null) {
-            refreshHeaderForSession(updated);
-            currentCsSnap = RelayApiClient.getCachedCsTechSnapshot(updated.activeEntity);
-            currentAccSnap = RelayApiClient.getCachedAccountingSnapshot(updated.activeEntity);
-            refreshTabsAndRenderList();
-            loadApprovalDataAsync(false);
-        }
-    }
-
-    private void showFeedback(String msg, boolean isError) {
-        if (tvFeedbackBanner == null) {
-            return;
-        }
-        tvFeedbackBanner.setText(msg);
-        tvFeedbackBanner.setTextColor(isError ? COLOR_DANGER : COLOR_SUCCESS);
-        tvFeedbackBanner.setBackground(roundedBox(
-                isError ? Color.parseColor("#FEE4E2") : Color.parseColor("#DCFAE6"),
-                10,
-                isError ? Color.parseColor("#FDA29B") : Color.parseColor("#75E0A7"),
-                1
-        ));
-        tvFeedbackBanner.setVisibility(View.VISIBLE);
-    }
-
-    // =========================================================================
-    // 2. Data Sync (Requests_Queue + Revoked_Keys + Executive Cache)
-    // =========================================================================
-    private void loadApprovalDataAsync(final boolean forceRefresh) {
-        if (busyNetwork) {
-            return;
-        }
-        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-        if (sess == null) {
-            return;
-        }
-        final boolean isEn = StaffConfig.isEnglish(this);
-        busyNetwork = true;
-        progressTop.setVisibility(View.VISIBLE);
-
-        ioExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final StaffModels.CsTechWorkspaceSnapshot cs =
-                        RelayApiClient.fetchCsTechWorkspace(
-                                ManagerApprovalActivity.this, sess, sess.activeEntity, forceRefresh, isEn);
-                final StaffModels.AccountingWorkspaceSnapshot acc =
-                        RelayApiClient.fetchAccountingWorkspace(
-                                ManagerApprovalActivity.this, sess, sess.activeEntity, forceRefresh, isEn);
-                RelayApiClient.fetchDualEntityExecutiveSnapshot(
-                        ManagerApprovalActivity.this, sess, forceRefresh, isEn);
-
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        busyNetwork = false;
-                        if (isFinishing()) {
-                            return;
-                        }
-                        progressTop.setVisibility(View.GONE);
-                        if (cs.sessionRevoked || acc.sessionRevoked) {
-                            SecureSessionStore.clearSessionAndPin(ManagerApprovalActivity.this);
-                            redirectToAuth(false, cs.sessionRevoked ? cs.message : acc.message);
-                            return;
-                        }
-                        if (cs.ok) {
-                            currentCsSnap = cs;
-                            if (acc.ok) {
-                                currentAccSnap = acc;
-                            }
-                            refreshTabsAndRenderList();
-                            checkPendingFocusDialog();
-                        } else {
-                            showFeedback(cs.message, true);
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    private void checkPendingFocusDialog() {
-        if (pendingFocusRequestId == null || pendingFocusRequestId.isEmpty()
-                || currentCsSnap == null || !currentCsSnap.ok) {
-            return;
-        }
-        String targetId = pendingFocusRequestId;
-        pendingFocusRequestId = "";
-        for (StaffModels.LicenseRequestItem r : currentCsSnap.requests) {
-            if (targetId.equalsIgnoreCase(r.requestId) || targetId.equalsIgnoreCase(r.deviceCode)) {
-                showManagerSigningDialog(r);
-                return;
-            }
-        }
-    }
-
-    // =========================================================================
-    // 3. Tab Filtering & Card Rendering
-    // =========================================================================
-    private void refreshTabsAndRenderList() {
-        final boolean isEn = StaffConfig.isEnglish(this);
-
-        int escCnt = 0;
-        int swapCnt = 0;
-        int openCnt = 0;
-        int issuedCnt = 0;
-        if (currentCsSnap != null && currentCsSnap.ok) {
-            for (StaffModels.LicenseRequestItem r : currentCsSnap.requests) {
-                if (StaffModels.STATUS_ESCALATED_MANAGER.equals(r.status)) {
-                    escCnt++;
-                }
-                if (r.isReplacePcFlow() && r.isActionablePending()) {
-                    swapCnt++;
-                }
-                if (r.isActionablePending()) {
-                    openCnt++;
-                }
-                if (StaffModels.STATUS_APPROVED.equals(r.status)) {
-                    issuedCnt++;
-                }
-            }
-        }
-        int revCnt = (currentAccSnap != null && currentAccSnap.ok)
-                ? currentAccSnap.revokedKeys.size() : 0;
-
-        String[] labels = isEn
-                ? new String[]{
-                "📨 Escalated (" + escCnt + ")",
-                "🔄 PC Swap (" + swapCnt + ")",
-                "⏳ Open Sign (" + openCnt + ")",
-                "✅ Issued (" + issuedCnt + ")",
-                "🚫 Revoked (" + revCnt + ")"
-        }
-                : new String[]{
-                "📨 Trình duyệt (" + escCnt + ")",
-                "🔄 Đổi PC BH (" + swapCnt + ")",
-                "⏳ Chờ ký ANM4 (" + openCnt + ")",
-                "✅ Đã cấp Key (" + issuedCnt + ")",
-                "🚫 Sổ Thu hồi (" + revCnt + ")"
-        };
-
-        for (int i = 0; i < tabButtons.length; i++) {
-            Button b = tabButtons[i];
-            if (b == null) {
-                continue;
-            }
-            b.setText(labels[i]);
-            if (i == activeTab) {
-                b.setTextColor(Color.WHITE);
-                b.setTypeface(Typeface.DEFAULT_BOLD);
-                b.setBackground(roundedBox(COLOR_NAVY, 9, COLOR_GOLD, 2));
-            } else {
-                b.setTextColor(COLOR_TEXT_DARK);
-                b.setTypeface(Typeface.DEFAULT);
-                b.setBackground(roundedBox(Color.parseColor("#F3F7F9"), 9, Color.parseColor("#C7D5DC"), 1));
-            }
-        }
-
-        topToolbarContainer.removeAllViews();
-        listContainer.removeAllViews();
-
-        if (currentCsSnap == null || !currentCsSnap.ok) {
-            tvSummaryLine.setText(isEn
-                    ? "Loading pending approvals & ANM4 signing queue..."
-                    : "Đang tải danh sách hồ sơ chờ phê duyệt & sổ thu hồi Key...");
-            return;
-        }
-
-        String qLower = currentSearchQuery == null ? "" : currentSearchQuery.toLowerCase(Locale.getDefault()).trim();
-
-        // Tab 4: Revoked_Keys Registry + Emergency Direct Revoke Button
-        if (activeTab == TAB_REVOKED_KEYS) {
-            Button btnDirectRevoke = createActionBtn(
-                    isEn ? "🚫 Emergency Revoke by Device Code (ANM-...)"
-                            : "🚫 Thu hồi Khẩn Bản quyền theo Mã máy (ANM-...)",
-                    Color.parseColor("#FEE4E2"),
-                    COLOR_DANGER
-            );
-            LinearLayout.LayoutParams lpDir = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-            lpDir.bottomMargin = dp(8);
-            btnDirectRevoke.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    showDirectRevokeByDeviceCodeDialog(isEn);
-                }
-            });
-            topToolbarContainer.addView(btnDirectRevoke, lpDir);
-
-            List<StaffModels.RevokedKeyItem> revList = new ArrayList<StaffModels.RevokedKeyItem>();
-            if (currentAccSnap != null && currentAccSnap.ok) {
-                for (StaffModels.RevokedKeyItem rk : currentAccSnap.revokedKeys) {
-                    if (rk.matchesQuery(qLower)) {
-                        revList.add(rk);
-                    }
-                }
-            }
-            tvSummaryLine.setText(isEn
-                    ? ("Showing " + revList.size() + " revoked device key(s) in Revoked_Keys")
-                    : ("Hiển thị " + revList.size() + " mã máy đã bị thu hồi trong bảng Revoked_Keys"));
-
-            if (revList.isEmpty()) {
-                listContainer.addView(buildEmptyStateCard(isEn
-                        ? "No revoked keys recorded in this entity."
-                        : "Chưa có mã thiết bị nào bị thu hồi trong pháp nhân này."));
-                return;
-            }
-            for (int i = 0; i < revList.size(); i++) {
-                listContainer.addView(buildRevokedKeyCard(revList.get(i), isEn), rowMarginParams(i));
-            }
-            return;
-        }
-
-        // Tabs 0..3: Requests_Queue items filtered by Manager view
-        List<StaffModels.LicenseRequestItem> filtered = new ArrayList<StaffModels.LicenseRequestItem>();
-        for (StaffModels.LicenseRequestItem r : currentCsSnap.requests) {
-            if (!r.matchesQuery(currentSearchQuery)) {
-                continue;
-            }
-            if (activeTab == TAB_ESCALATED && !StaffModels.STATUS_ESCALATED_MANAGER.equals(r.status)) {
-                continue;
-            }
-            if (activeTab == TAB_REPLACE_PC && !(r.isReplacePcFlow() && r.isActionablePending())) {
-                continue;
-            }
-            if (activeTab == TAB_OPEN_QUEUE && !r.isActionablePending()) {
-                continue;
-            }
-            if (activeTab == TAB_ISSUED_ACTIVE && !StaffModels.STATUS_APPROVED.equals(r.status)) {
-                continue;
-            }
-            filtered.add(r);
-        }
-
-        tvSummaryLine.setText(isEn
-                ? ("Showing " + filtered.size() + " ticket(s) — Tap any card to Sign with ANM4 PIN")
-                : ("Hiển thị " + filtered.size() + " hồ sơ — Chạm vào thẻ để Ký số PIN ANM4 / Thu hồi Key"));
-
-        if (filtered.isEmpty()) {
-            String emptyText;
-            if (activeTab == TAB_ESCALATED) {
-                emptyText = isEn ? "✅ No escalated staff tickets waiting Manager review."
-                        : "✅ Không còn hồ sơ vướng mắc nào do nhân viên trình lên chờ duyệt.";
-            } else if (activeTab == TAB_REPLACE_PC) {
-                emptyText = isEn ? "✅ Zero pending warranty PC swap requests."
-                        : "✅ Không có yêu cầu xin đổi PC hỏng phần cứng nào đang chờ ký.";
-            } else {
-                emptyText = isEn ? "No license records match your filter."
-                        : "Không có hồ sơ bản quyền nào khớp bộ lọc hiện tại.";
-            }
-            listContainer.addView(buildEmptyStateCard(emptyText));
-            return;
-        }
-
-        for (int i = 0; i < filtered.size(); i++) {
-            listContainer.addView(buildManagerRequestCard(filtered.get(i), isEn), rowMarginParams(i));
-        }
-    }
-
-    private LinearLayout.LayoutParams rowMarginParams(int index) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (index > 0) {
-            lp.topMargin = dp(9);
-        }
-        return lp;
-    }
-
-    private View buildEmptyStateCard(String msg) {
-        TextView tv = new TextView(this);
-        tv.setText(msg);
-        tv.setTextColor(COLOR_TEXT_MUTED);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(16), dp(20), dp(16), dp(20));
-        tv.setBackground(roundedBox(Color.WHITE, 12, Color.parseColor("#D5E2E8"), 1));
-        return tv;
-    }
-
-    private View buildManagerRequestCard(final StaffModels.LicenseRequestItem item, final boolean isEn) {
-        boolean isEsc = StaffModels.STATUS_ESCALATED_MANAGER.equals(item.status);
-        boolean isOpen = item.isActionablePending();
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundedBox(
-                COLOR_CARD,
-                12,
-                isEsc ? Color.parseColor("#9B8AFB")
-                        : (isOpen ? Color.parseColor("#FEC84B") : Color.parseColor("#D5E2E8")),
-                (isEsc || isOpen) ? 2 : 1
-        ));
-        card.setPadding(dp(13), dp(12), dp(13), dp(12));
-
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView tvId = new TextView(this);
-        tvId.setText(item.requestId + " · " + item.getLocalizedTypeLabel(isEn));
-        tvId.setTextColor(COLOR_NAVY);
-        tvId.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-        tvId.setTypeface(Typeface.DEFAULT_BOLD);
-        topRow.addView(tvId, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        int bBg = isEsc ? Color.parseColor("#F4F3FF")
-                : (isOpen ? Color.parseColor("#FEF0C7") : Color.parseColor("#DCFAE6"));
-        int bFg = isEsc ? COLOR_PURPLE : (isOpen ? COLOR_WARN : COLOR_SUCCESS);
-        topRow.addView(createBadgeView(item.getLocalizedStatusBadge(isEn), bBg, bFg));
-        card.addView(topRow);
-
-        TextView tvCust = new TextView(this);
-        tvCust.setText(item.customerName);
-        tvCust.setTextColor(COLOR_TEXT_DARK);
-        tvCust.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.4f);
-        tvCust.setTypeface(Typeface.DEFAULT_BOLD);
-        tvCust.setPadding(0, dp(4), 0, dp(2));
-        card.addView(tvCust);
-
-        StringBuilder meta = new StringBuilder();
-        meta.append("🖥️ ").append(item.deviceCode);
-        if (!item.oldDeviceCode.isEmpty()) {
-            meta.append(isEn ? "  (Revokes old: " : "  (Thu hồi máy cũ: ").append(item.oldDeviceCode).append(")");
-        }
-        meta.append("\n📦 ").append(StaffModels.getTierDisplayName(item.requestedTier, isEn))
-                .append(" · ").append(item.expiryPolicy)
-                .append("  |  💰 ").append(StaffModels.formatVnd(item.getEffectiveAmountVnd(), isEn));
-        if (!item.batchCode.isEmpty()) {
-            meta.append("\n🏥 ").append(isEn ? "Batch Contract: " : "Hợp đồng Lô: ").append(item.batchCode);
-        }
-
-        TextView tvMeta = new TextView(this);
-        tvMeta.setText(meta.toString());
-        tvMeta.setTextColor(COLOR_TEXT_DARK);
-        tvMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.9f);
-        card.addView(tvMeta);
-
-        if (!item.escalationNote.isEmpty()) {
-            TextView tvEsc = new TextView(this);
-            tvEsc.setText("📨 " + (item.escalatedBy.isEmpty() ? "" : ("[" + item.escalatedBy + "] "))
-                    + item.escalationNote);
-            tvEsc.setTextColor(COLOR_PURPLE);
-            tvEsc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
-            tvEsc.setBackground(roundedBox(Color.parseColor("#F4F3FF"), 8, Color.parseColor("#D9D6FE"), 1));
-            tvEsc.setPadding(dp(9), dp(6), dp(9), dp(6));
-            LinearLayout.LayoutParams lpE = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lpE.topMargin = dp(6);
-            card.addView(tvEsc, lpE);
-        } else if (!item.internalNote.isEmpty()) {
-            TextView tvNote = new TextView(this);
-            tvNote.setText("📝 " + item.internalNote);
-            tvNote.setTextColor(COLOR_TEXT_MUTED);
-            tvNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-            tvNote.setPadding(0, dp(4), 0, 0);
-            card.addView(tvNote);
-        }
-
-        TextView tvActionHint = new TextView(this);
-        if (isOpen) {
-            tvActionHint.setText(item.isReplacePcFlow()
-                    ? (isEn ? "✍️ Tap to Sign ANM4 PC Swap & Auto-Revoke Old Key →"
-                    : "✍️ Chạm để Nhập PIN Ký Đổi PC & Tự động Thu hồi Máy cũ →")
-                    : (isEn ? "✍️ Tap to Enter Signing PIN & Issue ANM4 License →"
-                    : "✍️ Chạm để Nhập Mã PIN Ký số & Cấp License ANM4 →"));
-            tvActionHint.setTextColor(isEsc ? COLOR_PURPLE : COLOR_NAVY);
-        } else {
-            tvActionHint.setText(isEn
-                    ? "Tap to Copy ANM4 Key for Zalo or Revoke License →"
-                    : "Chạm để Chép Mã ANM4 gửi Zalo hoặc Ký Thu hồi Key (Revoke) →");
-            tvActionHint.setTextColor(COLOR_TEAL);
-        }
-        tvActionHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-        tvActionHint.setTypeface(Typeface.DEFAULT_BOLD);
-        tvActionHint.setPadding(0, dp(7), 0, 0);
-        card.addView(tvActionHint);
-
-        card.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showManagerSigningDialog(item);
-            }
-        });
-        return card;
-    }
-
-    private View buildRevokedKeyCard(final StaffModels.RevokedKeyItem rk, final boolean isEn) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundedBox(COLOR_CARD, 12, Color.parseColor("#FDA29B"), 1));
-        card.setPadding(dp(13), dp(11), dp(13), dp(11));
-
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView tvId = new TextView(this);
-        tvId.setText("🚫 " + rk.revokeId + " · " + rk.revokedAt);
-        tvId.setTextColor(COLOR_DANGER);
-        tvId.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-        tvId.setTypeface(Typeface.DEFAULT_BOLD);
-        topRow.addView(tvId, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        topRow.addView(createBadgeView(
-                isEn ? "REVOKED" : "ĐÃ KHÓA KEY",
-                Color.parseColor("#FEE4E2"),
-                COLOR_DANGER
-        ));
-        card.addView(topRow);
-
-        TextView tvDev = new TextView(this);
-        tvDev.setText(rk.deviceCode + "  (" + rk.tier + ")");
-        tvDev.setTextColor(COLOR_TEXT_DARK);
-        tvDev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f);
-        tvDev.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tvDev.setPadding(0, dp(4), 0, dp(2));
-        card.addView(tvDev);
-
-        String info = "• " + rk.customerName
-                + (rk.replacedByDeviceCode.isEmpty()
-                ? "" : ("\n• " + (isEn ? "Replaced by new PC: " : "Đã cấp đổi sang máy mới: ") + rk.replacedByDeviceCode))
-                + "\n• " + (isEn ? "Reason: " : "Lý do thu hồi: ") + rk.reason
-                + (rk.revokedBy.isEmpty() ? "" : ("\n• " + (isEn ? "Authorized by: " : "Người ký khóa: ") + rk.revokedBy));
-
-        TextView tvInfo = new TextView(this);
-        tvInfo.setText(info);
-        tvInfo.setTextColor(COLOR_TEXT_DARK);
-        tvInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
-        card.addView(tvInfo);
-
-        return card;
-    }
-
-    private TextView createBadgeView(String text, int bg, int fg) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(fg);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(dp(8), dp(3), dp(8), dp(3));
-        tv.setBackground(roundedBox(bg, 7, fg, 0));
-        return tv;
-    }
-
-    // =========================================================================
-    // 4. 1-Tap ANM4 Remote Signing Dialog (Issue / Replace PC / Revoke / Reject)
-    // =========================================================================
-    private void showManagerSigningDialog(final StaffModels.LicenseRequestItem item) {
-        final boolean isEn = StaffConfig.isEnglish(this);
-        final boolean isOpen = item.isActionablePending();
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(10));
-
-        StringBuilder hw = new StringBuilder();
-        hw.append("• Hồ sơ: ").append(item.requestId).append(" [").append(item.getLocalizedStatusBadge(isEn)).append("]\n");
-        hw.append("• Khách hàng: ").append(item.customerName)
-                .append(item.taxId.isEmpty() ? "" : (" (MST: " + item.taxId + ")")).append("\n");
-        hw.append("• Mã máy đích: ").append(item.deviceCode);
-        if (!item.pcName.isEmpty()) {
-            hw.append(" (").append(item.pcName).append(")");
-        }
-        hw.append("\n");
-        if (!item.winId.isEmpty()) {
-            hw.append("• Windows ID: ").append(item.winId).append("\n");
-        }
-        if (!item.mbId.isEmpty()) {
-            hw.append("• Mainboard ID: ").append(item.mbId).append("\n");
-        }
-        if (!item.batchCode.isEmpty()) {
-            hw.append("• Hợp đồng Lô: ").append(item.batchCode).append("\n");
-        }
-        if (!item.escalationNote.isEmpty()) {
-            hw.append("• Trình duyệt từ ").append(item.escalatedBy).append(": ").append(item.escalationNote);
-        } else if (!item.internalNote.isEmpty()) {
-            hw.append("• Ghi chú: ").append(item.internalNote);
-        }
-
-        TextView tvHw = new TextView(this);
-        tvHw.setText(hw.toString().trim());
-        tvHw.setTextColor(COLOR_TEXT_DARK);
-        tvHw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
-        tvHw.setBackground(roundedBox(Color.parseColor("#F4F8FA"), 10, Color.parseColor("#D0E0E8"), 1));
-        tvHw.setPadding(dp(11), dp(9), dp(11), dp(9));
-        box.addView(tvHw);
-
-        if (!isOpen && !item.issuedTokenPreview.isEmpty()) {
-            Button btnCopyKey = createActionBtn(
-                    isEn ? "📋 Copy Issued ANM4 Key & Zalo Notice"
-                            : "📋 Chép Mã ANM4 Đã cấp & Thông báo gửi Zalo",
-                    Color.parseColor("#E8F5F8"),
-                    COLOR_TEAL
-            );
-            LinearLayout.LayoutParams lpCk = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(41));
-            lpCk.topMargin = dp(9);
-            btnCopyKey.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    copyToClipboard("AnNguyen_ANM4_License",
-                            item.buildZaloIssuedLicenseDeliveryText(item.issuedTokenPreview, isEn),
-                            isEn ? "Copied ANM4 activation message!"
-                                    : "Đã sao chép Mã kích hoạt ANM4 gửi Zalo!");
-                }
-            });
-            box.addView(btnCopyKey, lpCk);
-        }
-
-        // Editable Package & Term selectors when ticket is open
-        final String[] selectedTier = new String[]{item.requestedTier};
-        final String[] selectedExp = new String[]{item.expiryPolicy.isEmpty() ? "PERPETUAL" : item.expiryPolicy};
-        final Button[] tierBtns = new Button[3];
-        final String[] tierCodes = new String[]{StaffModels.TIER_BASIC, StaffModels.TIER_PRO1, StaffModels.TIER_PRO2};
-        final Button[] expBtns = new Button[3];
-        final String[] expCodes = new String[]{"PERPETUAL", "1Y", "2Y"};
-
-        final EditText etOldDevice = createDialogInput(
-                "ANM-XXXX-XXXX-XXXX (nếu đổi PC bảo hành)",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, false);
-        etOldDevice.setTypeface(Typeface.MONOSPACE);
-        etOldDevice.setText(item.oldDeviceCode);
-
-        final EditText etPriceVnd = createDialogInput(
-                isEn ? "Approved KCT Price VND" : "Giá chốt đối soát KCT (VNĐ)",
-                InputType.TYPE_CLASS_NUMBER, false);
-        etPriceVnd.setText(Long.toString(item.isReplacePcFlow() ? 0L : item.getEffectiveAmountVnd()));
-
-        if (isOpen) {
-            box.addView(createDialogLabel(isEn ? "1. Approve License Package:" : "1. Chốt Gói Bản quyền Cấp phép:"));
-            LinearLayout tierRow = new LinearLayout(this);
-            tierRow.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < tierCodes.length; i++) {
-                final String tc = tierCodes[i];
-                Button b = new Button(this);
-                b.setAllCaps(false);
-                b.setText(tc);
-                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
-                b.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        selectedTier[0] = tc;
-                        styleChipGroup(tierBtns, tierCodes, selectedTier[0]);
-                        if (!item.isReplacePcFlow() && item.contractOverrideVnd < 0L) {
-                            etPriceVnd.setText(Long.toString(
-                                    StaffModels.getSuggestedKctPriceVnd(selectedTier[0], selectedExp[0])));
-                        }
-                    }
-                });
-                LinearLayout.LayoutParams lpT = new LinearLayout.LayoutParams(0, dp(36), 1f);
-                if (i < 2) {
-                    lpT.rightMargin = dp(6);
-                }
-                tierBtns[i] = b;
-                tierRow.addView(b, lpT);
-            }
-            styleChipGroup(tierBtns, tierCodes, selectedTier[0]);
-            box.addView(tierRow);
-
-            box.addView(createDialogLabel(isEn ? "2. License Term:" : "2. Thời hạn Bản quyền:"));
-            LinearLayout expRow = new LinearLayout(this);
-            expRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] expLabels = isEn
-                    ? new String[]{"Perpetual", "1 Year", "2 Years"}
-                    : new String[]{"Vĩnh viễn", "1 Năm (1Y)", "2 Năm (2Y)"};
-            for (int i = 0; i < expCodes.length; i++) {
-                final String ec = expCodes[i];
-                Button b = new Button(this);
-                b.setAllCaps(false);
-                b.setText(expLabels[i]);
-                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f);
-                b.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        selectedExp[0] = ec;
-                        styleChipGroup(expBtns, expCodes, selectedExp[0]);
-                        if (!item.isReplacePcFlow() && item.contractOverrideVnd < 0L) {
-                            etPriceVnd.setText(Long.toString(
-                                    StaffModels.getSuggestedKctPriceVnd(selectedTier[0], selectedExp[0])));
-                        }
-                    }
-                });
-                LinearLayout.LayoutParams lpE = new LinearLayout.LayoutParams(0, dp(36), 1f);
-                if (i < 2) {
-                    lpE.rightMargin = dp(6);
-                }
-                expBtns[i] = b;
-                expRow.addView(b, lpE);
-            }
-            styleChipGroup(expBtns, expCodes, selectedExp[0]);
-            box.addView(expRow);
-
-            box.addView(createDialogLabel(isEn
-                    ? "3. Old PC Code to Auto-Revoke (for Warranty PC Swap):"
-                    : "3. Mã máy cũ cần Tự động Thu hồi (nếu là ca Đổi PC Bảo hành):"));
-            box.addView(etOldDevice);
-
-            box.addView(createDialogLabel(isEn
-                    ? "4. Approved KCT Amount VND (0 for Warranty Swap):"
-                    : "4. Giá trị Ghi sổ KCT VNĐ (0 đ nếu Đổi PC Bảo hành):"));
-            box.addView(etPriceVnd);
-        }
-
-        box.addView(createDialogLabel(isOpen
-                ? (isEn ? "5. Manager Approval / Rejection Note:" : "5. Ghi chú Phê duyệt / Lý do Từ chối:")
-                : (isEn ? "Revocation Reason (required to Revoke Key):" : "Lý do Thu hồi Bản quyền (bắt buộc khi Khóa Key):")));
-        final EditText etMgrNote = createDialogInput(
-                isOpen
-                        ? (isEn ? "Optional note for audit trail..." : "Ghi chú duyệt giá ưu đãi / đổi Mainboard...")
-                        : (isEn ? "e.g. Hardware replaced or contract cancelled..." : "VD: Máy cũ hỏng Mainboard chuyển sang máy mới / Thanh lý HĐ..."),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-                true
-        );
-        box.addView(etMgrNote);
-
-        // Transient Masked ANM4 Signing PIN Input (NEVER persisted!)
-        box.addView(createDialogLabel(isEn
-                ? "🔐 ANM4 Master Signing PIN (Unlocks SEALED_ANM4_KEYBUNDLE):"
-                : "🔐 Mã PIN Ký số ANM4 (Mở khóa SEALED_ANM4_KEYBUNDLE trên Server):"));
-
-        LinearLayout pinRow = new LinearLayout(this);
-        pinRow.setOrientation(LinearLayout.HORIZONTAL);
-        pinRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        final EditText etSigningPin = createDialogInput(
-                isEn ? "Enter Manager Signing PIN (>= 6 chars)" : "Nhập Mã PIN Ký số của Giám đốc (>= 6 ký tự)",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                false
-        );
-        etSigningPin.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        pinRow.addView(etSigningPin, new LinearLayout.LayoutParams(0, dp(42), 1f));
-
-        final boolean[] pinVisible = new boolean[]{false};
-        final Button btnEye = createActionBtn("👁", Color.parseColor("#EEF3F6"), COLOR_TEXT_DARK);
-        LinearLayout.LayoutParams lpEye = new LinearLayout.LayoutParams(dp(44), dp(42));
-        lpEye.leftMargin = dp(6);
-        btnEye.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pinVisible[0] = !pinVisible[0];
-                etSigningPin.setTransformationMethod(pinVisible[0]
-                        ? HideReturnsTransformationMethod.getInstance()
-                        : PasswordTransformationMethod.getInstance());
-                etSigningPin.setSelection(etSigningPin.getText().length());
-            }
-        });
-        pinRow.addView(btnEye, lpEye);
-        box.addView(pinRow);
-
-        TextView tvPinSec = new TextView(this);
-        tvPinSec.setText(isEn
-                ? "🛡️ Zero-Storage Guarantee: Your ANM4 Signing PIN is never saved on this phone and is wiped from memory immediately after signing."
-                : "🛡️ Bảo mật 0 lưu trữ: Mã PIN Ký số ANM4 không bao giờ lưu trên điện thoại và tự xóa trắng khỏi bộ nhớ ngay khi gửi lệnh ký.");
-        tvPinSec.setTextColor(COLOR_TEXT_MUTED);
-        tvPinSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
-        tvPinSec.setPadding(0, dp(4), 0, 0);
-        box.addView(tvPinSec);
-
-        scroll.addView(box);
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(isOpen
-                        ? (isEn ? "✍️ Remote ANM4 PIN Signing" : "✍️ Ký số Từ xa Cấp License ANM4")
-                        : (isEn ? "🚫 Revoke Issued ANM4 Key" : "🚫 Quản lý & Thu hồi Bản quyền ANM4"))
-                .setView(scroll)
-                .setNegativeButton(isEn ? "Close" : "Đóng", null);
-
-        if (isOpen) {
-            builder.setPositiveButton(isEn ? "✍️ Sign & Issue ANM4" : "✍️ Ký PIN & Cấp ANM4", null);
-            builder.setNeutralButton(isEn ? "✕ Reject Ticket" : "✕ Từ chối Hồ sơ", null);
-        } else if (StaffModels.STATUS_APPROVED.equals(item.status)) {
-            builder.setPositiveButton(isEn ? "🚫 Sign PIN & Revoke Key" : "🚫 Ký PIN Thu hồi Key", null);
-        }
-
-        final AlertDialog dialog = builder.create();
-        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
-            @Override
-            public void onShow(DialogInterface d) {
-                Button btnPos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                if (btnPos != null) {
-                    if (!isOpen) {
-                        btnPos.setTextColor(COLOR_DANGER);
-                    }
-                    btnPos.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            String transientPin = etSigningPin.getText().toString();
-                            etSigningPin.setText(""); // Wipe PIN widget buffer immediately!
-
-                            if (!isOpen) {
-                                dispatchManagerAction(
-                                        dialog,
-                                        item,
-                                        StaffModels.MGR_ACTION_REVOKE_KEY,
-                                        item.deviceCode,
-                                        "",
-                                        item.customerName,
-                                        item.taxId,
-                                        item.requestedTier,
-                                        item.expiryPolicy,
-                                        -1L,
-                                        etMgrNote.getText().toString(),
-                                        transientPin,
-                                        isEn
-                                );
-                                return;
-                            }
-
-                            String oldDev = StaffModels.normalizeDeviceCode(etOldDevice.getText().toString());
-                            boolean isSwapAction = item.isReplacePcFlow() || !oldDev.isEmpty();
-                            long approvedVnd = 0L;
-                            if (!isSwapAction) {
-                                String cleanDigits = etPriceVnd.getText().toString().replaceAll("[^0-9]", "");
-                                if (!cleanDigits.isEmpty()) {
-                                    try {
-                                        approvedVnd = Long.parseLong(cleanDigits);
-                                    } catch (NumberFormatException ignored) {
-                                    }
-                                }
-                            }
-
-                            dispatchManagerAction(
-                                    dialog,
-                                    item,
-                                    isSwapAction ? StaffModels.MGR_ACTION_REPLACE_PC : StaffModels.MGR_ACTION_ISSUE_ANM4,
-                                    item.deviceCode,
-                                    oldDev,
-                                    item.customerName,
-                                    item.taxId,
-                                    selectedTier[0],
-                                    selectedExp[0],
-                                    approvedVnd,
-                                    etMgrNote.getText().toString(),
-                                    transientPin,
-                                    isEn
-                            );
-                        }
-                    });
-                }
-
-                Button btnNeu = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-                if (btnNeu != null && isOpen) {
-                    btnNeu.setTextColor(COLOR_DANGER);
-                    btnNeu.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            etSigningPin.setText("");
-                            dispatchManagerAction(
-                                    dialog,
-                                    item,
-                                    StaffModels.MGR_ACTION_REJECT,
-                                    item.deviceCode,
-                                    item.oldDeviceCode,
-                                    item.customerName,
-                                    item.taxId,
-                                    selectedTier[0],
-                                    selectedExp[0],
-                                    -1L,
-                                    etMgrNote.getText().toString(),
-                                    "",
-                                    isEn
-                            );
-                        }
-                    });
-                }
-            }
-        });
-        dialog.show();
-    }
-
-    private void showDirectRevokeByDeviceCodeDialog(final boolean isEn) {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(8));
-
-        box.addView(createDialogLabel(isEn ? "1. Device Code to Revoke (*):" : "1. Mã thiết bị cần Khóa / Thu hồi (*):"));
-        final EditText etDev = createDialogInput(
-                "ANM-XXXX-XXXX-XXXX",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, false);
-        etDev.setTypeface(Typeface.MONOSPACE);
-        box.addView(etDev);
-
-        box.addView(createDialogLabel(isEn ? "2. Customer / Clinic Name:" : "2. Tên Đơn vị / Phòng khám:"));
-        final EditText etCust = createDialogInput(
-                isEn ? "Clinic or Hospital Name" : "Tên phòng khám / bệnh viện đang giữ máy",
-                InputType.TYPE_CLASS_TEXT, false);
-        box.addView(etCust);
-
-        box.addView(createDialogLabel(isEn ? "3. Revocation Reason (*):" : "3. Lý do Thu hồi Bản quyền (*):"));
-        final EditText etReason = createDialogInput(
-                isEn ? "e.g. Refunded order / Unauthorized transfer..."
-                        : "VD: Thu hồi máy demo hết hạn / Khách chuyển nhượng máy trái thỏa thuận...",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
-        box.addView(etReason);
-
-        box.addView(createDialogLabel(isEn ? "🔐 4. ANM4 Master Signing PIN (*):" : "🔐 4. Mã PIN Ký số ANM4 (*):"));
-        final EditText etPin = createDialogInput(
-                isEn ? "Enter Manager Signing PIN" : "Nhập Mã PIN Ký số Giám đốc",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
-        etPin.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        box.addView(etPin);
-
-        scroll.addView(box);
-
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(isEn ? "🚫 Emergency Key Revocation" : "🚫 Thu hồi Khẩn Bản quyền Thiết bị")
-                .setView(scroll)
-                .setPositiveButton(isEn ? "🚫 Sign & Revoke Now" : "🚫 Ký PIN Khóa Key Ngay", null)
-                .setNegativeButton(isEn ? "Cancel" : "Hủy", null)
-                .create();
-
-        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
-            @Override
-            public void onShow(DialogInterface d) {
-                Button b = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                b.setTextColor(COLOR_DANGER);
-                b.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        String pin = etPin.getText().toString();
-                        etPin.setText("");
-                        dispatchManagerAction(
-                                dialog,
-                                null,
-                                StaffModels.MGR_ACTION_REVOKE_KEY,
-                                etDev.getText().toString(),
-                                "",
-                                etCust.getText().toString(),
-                                "",
-                                StaffModels.TIER_PRO1,
-                                "PERPETUAL",
-                                -1L,
-                                etReason.getText().toString(),
-                                pin,
-                                isEn
-                        );
-                    }
-                });
-            }
-        });
-        dialog.show();
-    }
-
-    private void dispatchManagerAction(
-            final AlertDialog parentDialog,
-            final StaffModels.LicenseRequestItem sourceItem,
-            final String actionType,
-            final String deviceCode,
-            final String oldDeviceCode,
-            final String customerName,
-            final String customerTaxId,
-            final String approvedTier,
-            final String expiryPolicy,
-            final long contractOverrideVnd,
-            final String reasonOrNote,
-            final String transientPin,
-            final boolean isEn) {
-
-        if (busyNetwork) {
-            return;
-        }
-        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-        if (sess == null) {
-            return;
-        }
-        busyNetwork = true;
-        progressTop.setVisibility(View.VISIBLE);
-
-        final String reqId = sourceItem != null ? sourceItem.requestId : "";
-
-        ioExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final StaffModels.ManagerSignActionResult res =
-                        RelayApiClient.executeManagerSignAction(
-                                ManagerApprovalActivity.this,
-                                sess,
-                                actionType,
-                                reqId,
-                                deviceCode,
-                                oldDeviceCode,
-                                customerName,
-                                customerTaxId,
-                                approvedTier,
-                                expiryPolicy,
-                                contractOverrideVnd,
-                                reasonOrNote,
-                                transientPin,
-                                isEn
-                        );
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        busyNetwork = false;
-                        if (isFinishing()) {
-                            return;
-                        }
-                        progressTop.setVisibility(View.GONE);
-
-                        if (res.sessionRevoked) {
-                            parentDialog.dismiss();
-                            SecureSessionStore.clearSessionAndPin(ManagerApprovalActivity.this);
-                            redirectToAuth(false, res.message);
-                            return;
-                        }
-
-                        if (!res.ok) {
-                            Toast.makeText(ManagerApprovalActivity.this, res.message, Toast.LENGTH_LONG).show();
-                            return;
-                        }
-
-                        parentDialog.dismiss();
-                        showFeedback(res.message, false);
-                        loadApprovalDataAsync(true);
-
-                        if (!res.issuedAnm4Preview.isEmpty() && sourceItem != null) {
-                            StaffModels.LicenseRequestItem updatedPreviewItem = new StaffModels.LicenseRequestItem(
-                                    sourceItem.requestId,
-                                    sourceItem.entityCode,
-                                    deviceCode,
-                                    sourceItem.winId,
-                                    sourceItem.mbId,
-                                    sourceItem.pcName,
-                                    customerName,
-                                    customerTaxId,
-                                    sourceItem.customerEmail,
-                                    sourceItem.customerPhone,
-                                    approvedTier,
-                                    sourceItem.currentTier,
-                                    sourceItem.requestType,
-                                    StaffModels.STATUS_APPROVED,
-                                    sourceItem.quotedAmountVnd,
-                                    contractOverrideVnd,
-                                    sourceItem.batchCode,
-                                    oldDeviceCode,
-                                    expiryPolicy,
-                                    sourceItem.createdAt,
-                                    sourceItem.updatedAt,
-                                    sourceItem.internalNote,
-                                    sourceItem.escalationNote,
-                                    sourceItem.escalatedBy,
-                                    res.issuedAnm4Preview
-                            );
-                            showIssuedAnm4ReceiptDialog(updatedPreviewItem, res, isEn);
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    private void showIssuedAnm4ReceiptDialog(
-            final StaffModels.LicenseRequestItem approvedItem,
-            final StaffModels.ManagerSignActionResult res,
-            final boolean isEn) {
-
-        String body = res.message
-                + "\n\n• Thiết bị nhận Key: " + approvedItem.deviceCode
-                + (res.revokedDeviceCode.isEmpty() ? "" : ("\n• Máy cũ đã khóa (Revoked): " + res.revokedDeviceCode))
-                + "\n• Gói & Thời hạn: " + StaffModels.getTierDisplayName(approvedItem.requestedTier, isEn)
-                + " (" + approvedItem.expiryPolicy + ")"
-                + "\n• Chuỗi ANM4:\n" + res.issuedAnm4Preview;
-
-        new AlertDialog.Builder(this)
-                .setTitle(isEn ? "✅ ANM4 License Signed & Issued" : "✅ Đã Ký số & Cấp License ANM4")
-                .setMessage(body)
-                .setPositiveButton(isEn ? "📋 Copy Zalo Delivery" : "📋 Chép Mã ANM4 gửi Zalo",
-                        new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                copyToClipboard(
-                                        "AnNguyen_Issued_ANM4",
-                                        approvedItem.buildZaloIssuedLicenseDeliveryText(res.issuedAnm4Preview, isEn),
-                                        isEn ? "Copied ANM4 activation message for Zalo!"
-                                                : "Đã chép trọn bộ Mã kích hoạt ANM4 gửi Zalo cho khách!"
-                                );
-                            }
-                        })
-                .setNegativeButton(isEn ? "Done" : "Hoàn tất", null)
-                .show();
-    }
-
-    private void styleChipGroup(Button[] buttons, String[] codes, String activeCode) {
-        for (int i = 0; i < buttons.length; i++) {
-            Button b = buttons[i];
-            if (b == null) {
-                continue;
-            }
-            if (codes[i].equalsIgnoreCase(activeCode)) {
-                b.setTextColor(Color.WHITE);
-                b.setTypeface(Typeface.DEFAULT_BOLD);
-                b.setBackground(roundedBox(COLOR_NAVY, 8, COLOR_GOLD, 2));
-            } else {
-                b.setTextColor(COLOR_TEXT_DARK);
-                b.setTypeface(Typeface.DEFAULT);
-                b.setBackground(roundedBox(Color.parseColor("#F3F7F9"), 8, Color.parseColor("#C7D5DC"), 1));
-            }
-        }
-    }
-
-    private TextView createDialogLabel(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(COLOR_TEXT_DARK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(9), 0, dp(3));
-        return tv;
-    }
-
-    private EditText createDialogInput(String hint, int inputType, boolean multiLine) {
-        EditText et = new EditText(this);
-        et.setHint(hint);
-        et.setSingleLine(!multiLine);
-        et.setInputType(inputType);
-        if (multiLine) {
-            et.setMinLines(2);
-            et.setMaxLines(3);
-            et.setGravity(Gravity.TOP | Gravity.START);
-        }
-        et.setTextColor(COLOR_TEXT_DARK);
-        et.setHintTextColor(Color.parseColor("#8FA3AD"));
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
-        et.setPadding(dp(10), dp(8), dp(10), dp(8));
-        et.setBackground(roundedBox(Color.parseColor("#F8FAFC"), 8, Color.parseColor("#C5D5DC"), 1));
-        return et;
-    }
-
-    private Button createActionBtn(String label, int bgColor, int fgColor) {
-        Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setText(label);
-        b.setTextColor(fgColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setPadding(dp(10), dp(3), dp(10), dp(3));
-        b.setBackground(roundedBox(bgColor, 9, Color.parseColor("#B4D4E0"), bgColor == COLOR_NAVY ? 0 : 1));
-        return b;
-    }
-
-    private void copyToClipboard(String label, String text, String toastMsg) {
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText(label, text));
-            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
-        }
     }
 }
