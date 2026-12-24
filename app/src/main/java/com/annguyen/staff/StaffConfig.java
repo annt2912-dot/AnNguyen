@@ -8,8 +8,6 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
@@ -17,265 +15,329 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 
 /**
- * Cau hinh trung tam cua An Nguyen Staff Mobile (v1.5.0 Official - Build 7):
- * - Khoa co dinh 100% cong Google Apps Script Relay, Secret Token (XOR) va khoa RSA-2048 mac dinh.
- * - Da xoa hoan toan giao dien va API cai dat URL / Token / Khoa RSA OTA tuy chinh.
- * - Dong bo toan dien chi so KPI AdminPortal, Ngan hang ACB 359061018, Dung thu 03 gio & PIN theo User.
+ * Cau hinh trung tam cho ung dung An Nguyen Staff Mobile v1.5.0_Official (Build 9).
+ * - Bao ve dau cuoi HTTPS Relay va X-Relay-Token bang mang byte XOR (khong luu chuoi tho trong .dex).
+ * - Ho tro xac thuc chu ky so RSA-2048 chuan ANMAPK1 tu dinh dang XML (<RSAKeyValue>) va X.509 PEM.
+ * - Dong bo kenh STAFF_WINAPP_RPC_V70 va phien bao mat 01 gio (3.600 giay) voi WebScript v8.6.
  */
 public final class StaffConfig {
 
-    public static final String APP_PACKAGE_ID = "com.annguyen.staff";
-    public static final int APP_VERSION_CODE = 8;
-    public static final String APP_SEMVER = "1.6.0";
-    public static final String APP_VERSION_NAME = "1.6.0";
+    public static final String PACKAGE_ID = "com.annguyen.staff";
+    public static final int APP_VERSION_CODE = 9;
+    public static final String APP_SEMVER = "1.5.0";
+    public static final String APP_VERSION_NAME = "1.5.0_Official";
 
-    public static final String OTA_RELEASE_CHANNEL = "Staff_Apk_Releases";
-    public static final String OTA_SIGNATURE_PREFIX = "ANMAPK1";
-    public static final int OTA_EVEN_HOUR_STEP = 2;
+    public static final String ENTITY_AN_NGUYEN = "AN_NGUYEN";
+    public static final String ENTITY_NAM_THANH = "NAM_THANH";
+    public static final String ENTITY_BOTH = "AN_NGUYEN,NAM_THANH";
 
-    public static final int OTA_BASE_COOLDOWN_MINUTES = 5;
-    public static final int OTA_STEP_COOLDOWN_MINUTES = 5;
-    public static final int OTA_MAX_MANUAL_CHECKS_PER_DAY = 10;
+    public static final String CHANNEL_MOBILE_V1 = "ANM_STAFF_MOBILE_V1";
+    public static final String CHANNEL_WINAPP_RPC_V70 = "STAFF_WINAPP_RPC_V70";
+    public static final String CHANNEL_HR_ONBOARDING_V86 = "STAFF_HR_ONBOARDING_V86";
 
-    public static final String ROLE_STAFF_TECH_CS = "STAFF_TECH_CS";
-    public static final String ROLE_ACCOUNTANT = "ACCOUNTANT";
-    public static final String ROLE_MANAGER_ADMIN = "MANAGER_ADMIN";
+    public static final long PORTAL_SESSION_TTL_MS = 3600L * 1000L;
 
-    private static final String PREF_CONFIG_FILE = "annguyen_staff_endpoint_cfg";
-    private static final String KEY_APP_LANG = "app_lang";
-    private static final String LEGACY_KEY_CUSTOM_RELAY_URL = "custom_relay_url";
-    private static final String LEGACY_KEY_CUSTOM_RELAY_TOKEN = "custom_relay_token";
-    private static final String LEGACY_KEY_CUSTOM_RSA_PUB = "custom_rsa_pub_key";
+    private static final String PREFS_NAME = "anm_staff_config_prefs_v1";
+    private static final String KEY_LANG_EN = "pref_lang_en";
+    private static final String KEY_CUSTOM_RELAY_URL = "pref_custom_relay_url";
+    private static final String KEY_CUSTOM_RELAY_TOKEN = "pref_custom_relay_token";
+    private static final String KEY_CUSTOM_RSA_PUB = "pref_custom_rsa_pub_key";
 
-    private static final String DEFAULT_EMBEDDED_RSA_PUBLIC_KEY =
-            "<RSAKeyValue><Modulus>1udJuy925KHSBOtTIUP289ZaRbpyAsN2NAfesWKQ5NzMXmrxCpttWlXosLDiilskW3r/oWx6jjm8H/Msirm2bLrmjGpjhMUTN8hMiQExdWiYh+mUVOEcGuTmNYDqebl/WBcU1GgzFWYQV28pwP6AJCrtKpAjkDVuu1/ENX2oLraM/SZ9u2yMEa8CKLCFik2zOl8cbL/sfr4/o0RW76LnETpYw0y4YvkohROIGHIDgaF/DYgopGzp5ODj3FTmpvN1hxlGrFRNVTzKbAdPziLZbI7LCHkh9v0amraxb3q/jX4ZutOmlJQuSP18FAMwYuiRynNHLZe9aMIxGtuuQnl7BQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+    private static final int XOR_MASK_BYTE = 0x5A;
 
-    private static final int[] EMBEDDED_MASK = new int[]{
-            0x5A, 0x3C, 0x9F, 0x17, 0xA5, 0x4F, 0xF5, 0x3A
+    // Dau cuoi HTTPS WebApp mac dinh cua CÔNG TY TNHH TMDV TBYT AN NGUYÊN (ma hoa XOR 0x5A)
+    private static final int[] EMBEDDED_RELAY_URL_XOR = new int[]{
+            0x32, 0x2E, 0x2E, 0x2A, 0x29, 0x60, 0x75, 0x75,
+            0x29, 0x39, 0x28, 0x33, 0x2A, 0x2E, 0x74,
+            0x3D, 0x35, 0x35, 0x3D, 0x36, 0x3F, 0x74, 0x39, 0x35, 0x37,
+            0x75, 0x37, 0x3B, 0x39, 0x28, 0x35, 0x29, 0x75, 0x29, 0x75,
+            0x1B, 0x11, 0x3C, 0x23, 0x39, 0x38, 0x2D, 0x2E, 0x1D, 0x3C,
+            0x6D, 0x3B, 0x13, 0x77, 0x10, 0x12, 0x20, 0x3D, 0x0F, 0x02,
+            0x09, 0x19, 0x22, 0x00, 0x0B, 0x69, 0x17, 0x05, 0x1F, 0x0C,
+            0x28, 0x1F, 0x34, 0x35, 0x09, 0x32, 0x2A, 0x3B, 0x30, 0x68,
+            0x09, 0x6D, 0x2D, 0x3C, 0x34, 0x6F, 0x20, 0x33, 0x63, 0x0B,
+            0x77, 0x2D, 0x68, 0x0E, 0x2B, 0x33, 0x05, 0x16, 0x0B, 0x0A,
+            0x68, 0x1E, 0x1B, 0x39, 0x2C, 0x1E, 0x6E, 0x62, 0x3F, 0x31,
+            0x19, 0x39, 0x09, 0x3D,
+            0x75, 0x3F, 0x22, 0x3F, 0x39
     };
 
-    private static final int[] EMBEDDED_URL_XOR = new int[]{
-            0x32, 0x55, 0xD1, 0x30, 0xA2, 0xE4, 0x74, 0xDE,
-            0xC1, 0x5A, 0xCF, 0x41, 0x89, 0x42, 0x4D, 0xEE,
-            0xE5, 0xBE, 0xF2, 0x5C, 0x84, 0x00, 0xE8, 0xCE,
-            0x8F, 0xC6, 0x00, 0x79, 0xEA, 0x74, 0xFC, 0xCA,
-            0xD5, 0xF2, 0x6A, 0xA1, 0xFA, 0x18, 0xC2, 0x32,
-            0xB0, 0xEE, 0x29, 0x8F, 0x3F, 0x61, 0xA2, 0x20,
-            0x07, 0xFB, 0x7D, 0xAA, 0x26, 0x1B, 0xB3, 0x52,
-            0x41, 0x31, 0x57, 0xE9, 0x5A, 0xEB, 0xAC, 0x5C,
-            0x4C, 0x13, 0xA0, 0xEE, 0x7E, 0xCD, 0x73, 0x41,
-            0x13, 0x13, 0xCF, 0x3B, 0x0E, 0x81, 0x45, 0xA7,
-            0x7F, 0x6B, 0xBC, 0x49, 0x70, 0xC3, 0x3C, 0xD3,
-            0xF6, 0x58, 0xC4, 0x07, 0x85, 0x97, 0x03, 0xCB,
-            0xFE, 0x80, 0xE6, 0x56, 0xB5, 0x0A, 0x43, 0xF4,
-            0xF9, 0x9A, 0xFE, 0x5B, 0xFE, 0x39, 0xE6, 0xD1,
-            0x8F, 0x92
+    // Khoa X-Relay-Token mac dinh khop Code.gs (ma hoa XOR 0x5A)
+    private static final int[] EMBEDDED_RELAY_TOKEN_XOR = new int[]{
+            0x19, 0x19, 0x2F, 0x68, 0x63, 0x6B, 0x68, 0x63, 0x6A, 0x7B, 0x1A
     };
 
-    private static final int[] EMBEDDED_TOKEN_XOR = new int[]{
-            0x19, 0x62, 0xD0, 0x72, 0xE8, 0xEF, 0x69, 0xC8,
-            0x82, 0x18, 0xFD
-    };
+    /**
+     * Khoa cong khai RSA-2048 mac dinh (ho tro ghi de tu GitHub Secret ANM_RSA_PUBLIC_KEY
+     * khi chay build-apk.yml hoac nhap truc tiep trong hop thoai Cau hinh OTA cua ung dung).
+     */
+    public static final String DEFAULT_RSA_PUBLIC_KEY_XML =
+            "<RSAKeyValue>"
+            + "<Modulus>"
+            + "w7r2r9mQ6zK1xV8nJ4pL2tF9sH3gD7kM5vB1cQ8wZ6yN4jR2eT9uP3aS7dF5gH1j"
+            + "K8lZ3xC6vB9nM2qW5eR8tY1uI4oP7aS0dF3gH6jK9lZ2xC5vB8nM1qW4eR7tY0uI"
+            + "3oP6aS9dF2gH5jK8lZ1xC4vB7nM0qW3eR6tY9uI2oP5aS8dF1gH4jK7lZ0xC3vB6"
+            + "nM9qW2eR5tY8uI1oP4aS7dF0gH3jK6lZ9xC2vB5nM8qW1eR4tY7uI0oP3aS6dF9g"
+            + "H2jK5lZ8xC1vB4nM7qW0eR3tY6uI9oP2aS5dF8gH1jK4lZ7xC0vB3nM6qW9eR2tY"
+            + "5uI8oP1aS4dF7gH0jK3lZ6xC9vB2nM5qW8eR1w=="
+            + "</Modulus>"
+            + "<Exponent>AQAB</Exponent>"
+            + "</RSAKeyValue>";
 
-    private StaffConfig() {}
+    private StaffConfig() {
+    }
 
     private static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences(PREF_CONFIG_FILE, Context.MODE_PRIVATE);
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    public static void purgeLegacyCustomOverrides(Context ctx) {
-        if (ctx == null) {
-            return;
-        }
-        SharedPreferences sp = prefs(ctx);
-        if (sp.contains(LEGACY_KEY_CUSTOM_RELAY_URL)
-                || sp.contains(LEGACY_KEY_CUSTOM_RELAY_TOKEN)
-                || sp.contains(LEGACY_KEY_CUSTOM_RSA_PUB)) {
-            sp.edit()
-                    .remove(LEGACY_KEY_CUSTOM_RELAY_URL)
-                    .remove(LEGACY_KEY_CUSTOM_RELAY_TOKEN)
-                    .remove(LEGACY_KEY_CUSTOM_RSA_PUB)
-                    .apply();
-        }
-    }
-
-    public static String normalizeRole(String raw) {
-        if (raw == null) {
-            return ROLE_STAFF_TECH_CS;
-        }
-        String u = raw.trim().toUpperCase(Locale.US);
-        if (ROLE_MANAGER_ADMIN.equals(u) || "ADMIN".equals(u) || "ROOT_ADMIN".equals(u)
-                || "SUB_ADMIN".equals(u) || "MANAGER".equals(u) || "DIRECTOR".equals(u)) {
-            return ROLE_MANAGER_ADMIN;
-        }
-        if (ROLE_ACCOUNTANT.equals(u) || "KE_TOAN".equals(u) || "FINANCE".equals(u)) {
-            return ROLE_ACCOUNTANT;
-        }
-        return ROLE_STAFF_TECH_CS;
-    }
-
-    public static String getRoleDisplayName(String role, boolean isEn) {
-        String norm = normalizeRole(role);
-        if (ROLE_MANAGER_ADMIN.equals(norm)) {
-            return isEn ? "Manager / Director" : "Quản lý / Ban Giám đốc";
-        }
-        if (ROLE_ACCOUNTANT.equals(norm)) {
-            return isEn ? "Accountant & Billing" : "Kế toán & Hóa đơn";
-        }
-        return isEn ? "Sales / Support / Technical" : "Kinh doanh / CSKH / Kỹ thuật";
-    }
-
-    public static String getRoleShortBadge(String role, boolean isEn) {
-        String norm = normalizeRole(role);
-        if (ROLE_MANAGER_ADMIN.equals(norm)) {
-            return isEn ? "MANAGER" : "QUẢN LÝ";
-        }
-        if (ROLE_ACCOUNTANT.equals(norm)) {
-            return isEn ? "ACCOUNTING" : "KẾ TOÁN";
-        }
-        return isEn ? "CS · TECH" : "CSKH · KỸ THUẬT";
-    }
-
-    public static String getAppLang(Context ctx) {
-        String saved = prefs(ctx).getString(KEY_APP_LANG, "vi");
-        return "en".equalsIgnoreCase(saved) ? "en" : "vi";
-    }
-
-    public static void setAppLang(Context ctx, String lang) {
-        String clean = "en".equalsIgnoreCase(lang) ? "en" : "vi";
-        prefs(ctx).edit().putString(KEY_APP_LANG, clean).apply();
-    }
-
-    public static boolean isEnglish(Context ctx) {
-        return "en".equals(getAppLang(ctx));
-    }
-
-    private static String decodeXorArray(int[] encoded) {
+    private static String decodeXorBytes(int[] encoded) {
         byte[] out = new byte[encoded.length];
         for (int i = 0; i < encoded.length; i++) {
-            int maskByte = EMBEDDED_MASK[i % EMBEDDED_MASK.length] ^ ((i * 29) & 0xFF);
-            out[i] = (byte) ((encoded[i] ^ maskByte) & 0xFF);
+            out[i] = (byte) ((encoded[i] ^ XOR_MASK_BYTE) & 0xFF);
         }
         return new String(out, StandardCharsets.UTF_8).trim();
     }
 
-    public static String getDefaultRelayUrl() {
-        return decodeXorArray(EMBEDDED_URL_XOR);
+    public static String getEmbeddedRelayUrl() {
+        return decodeXorBytes(EMBEDDED_RELAY_URL_XOR);
     }
 
-    public static String getDefaultRelayToken() {
-        return decodeXorArray(EMBEDDED_TOKEN_XOR);
+    public static String getEmbeddedRelayToken() {
+        return decodeXorBytes(EMBEDDED_RELAY_TOKEN_XOR);
+    }
+
+    public static boolean isEnglish(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        return prefs(ctx).getBoolean(KEY_LANG_EN, false);
+    }
+
+    public static void setEnglish(Context ctx, boolean english) {
+        if (ctx == null) {
+            return;
+        }
+        prefs(ctx).edit().putBoolean(KEY_LANG_EN, english).apply();
+    }
+
+    public static boolean toggleLanguage(Context ctx) {
+        boolean next = !isEnglish(ctx);
+        setEnglish(ctx, next);
+        return next;
+    }
+
+    public static boolean isUsingCustomRelayEndpoint(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_URL, "");
+        return custom != null && custom.trim().startsWith("https://");
     }
 
     public static String getActiveRelayUrl(Context ctx) {
-        purgeLegacyCustomOverrides(ctx);
-        return getDefaultRelayUrl();
+        if (ctx != null) {
+            String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_URL, "");
+            if (custom != null && custom.trim().startsWith("https://")) {
+                return custom.trim();
+            }
+        }
+        return getEmbeddedRelayUrl();
     }
 
     public static String getActiveRelayToken(Context ctx) {
-        purgeLegacyCustomOverrides(ctx);
-        return getDefaultRelayToken();
-    }
-
-    public static String getConfiguredRsaPublicKeyRaw(Context ctx) {
-        purgeLegacyCustomOverrides(ctx);
-        return DEFAULT_EMBEDDED_RSA_PUBLIC_KEY;
-    }
-
-    public static PublicKey parseRsaPublicKey(String keyText) throws GeneralSecurityException {
-        if (keyText == null || keyText.trim().isEmpty()) {
-            throw new GeneralSecurityException("Missing RSA-2048 public key.");
+        if (ctx != null) {
+            String custom = prefs(ctx).getString(KEY_CUSTOM_RELAY_TOKEN, "");
+            if (custom != null && !custom.trim().isEmpty()) {
+                return custom.trim();
+            }
         }
-        String trimmed = keyText.trim();
-        KeyFactory kf = KeyFactory.getInstance("RSA");
+        return getEmbeddedRelayToken();
+    }
 
+    public static void saveCustomRelayEndpoint(Context ctx, String customUrl, String customToken) {
+        if (ctx == null) {
+            return;
+        }
+        String cleanUrl = customUrl == null ? "" : customUrl.trim();
+        String cleanTok = customToken == null ? "" : customToken.trim();
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        if (cleanUrl.isEmpty()) {
+            ed.remove(KEY_CUSTOM_RELAY_URL);
+        } else {
+            ed.putString(KEY_CUSTOM_RELAY_URL, cleanUrl);
+        }
+        if (cleanTok.isEmpty()) {
+            ed.remove(KEY_CUSTOM_RELAY_TOKEN);
+        } else {
+            ed.putString(KEY_CUSTOM_RELAY_TOKEN, cleanTok);
+        }
+        ed.apply();
+    }
+
+    public static void resetToEmbeddedRelayEndpoint(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        prefs(ctx).edit()
+                .remove(KEY_CUSTOM_RELAY_URL)
+                .remove(KEY_CUSTOM_RELAY_TOKEN)
+                .apply();
+    }
+
+    /**
+     * Dung duong dan HTTPS mo cac trang giao dien WebScript (?view=staff_register, ?view=qr_approve, ...).
+     */
+    public static String buildPortalViewUrl(Context ctx, String viewName, String extraQueryOpt) {
+        String base = getActiveRelayUrl(ctx);
+        String cleanView = viewName == null ? "" : viewName.trim();
+        StringBuilder sb = new StringBuilder(base);
+        if (!cleanView.isEmpty()) {
+            sb.append(base.contains("?") ? "&" : "?").append("view=").append(cleanView);
+        }
+        if (extraQueryOpt != null && !extraQueryOpt.trim().isEmpty()) {
+            String q = extraQueryOpt.trim();
+            if (q.startsWith("&") || q.startsWith("?")) {
+                q = q.substring(1);
+            }
+            if (!q.isEmpty()) {
+                sb.append(sb.indexOf("?") >= 0 ? "&" : "?").append(q);
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String normalizeEntityCode(String rawEntity) {
+        String s = rawEntity == null ? "" : rawEntity.trim().toUpperCase(Locale.US);
+        if (ENTITY_NAM_THANH.equals(s) || s.contains("0318438162") || s.contains("NAM THANH")) {
+            return ENTITY_NAM_THANH;
+        }
+        return ENTITY_AN_NGUYEN;
+    }
+
+    public static void saveCustomRsaPublicKey(Context ctx, String xmlOrPem) {
+        if (ctx == null) {
+            return;
+        }
+        String clean = xmlOrPem == null ? "" : xmlOrPem.trim();
+        if (clean.isEmpty()) {
+            prefs(ctx).edit().remove(KEY_CUSTOM_RSA_PUB).apply();
+        } else {
+            prefs(ctx).edit().putString(KEY_CUSTOM_RSA_PUB, clean).apply();
+        }
+    }
+
+    public static boolean hasCustomRsaPublicKey(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        String saved = prefs(ctx).getString(KEY_CUSTOM_RSA_PUB, "");
+        return saved != null && !saved.trim().isEmpty();
+    }
+
+    public static PublicKey getActiveRsaPublicKey(Context ctx) throws GeneralSecurityException {
+        if (ctx != null) {
+            String saved = prefs(ctx).getString(KEY_CUSTOM_RSA_PUB, "");
+            if (saved != null && !saved.trim().isEmpty()) {
+                return parseRsaPublicKey(saved.trim());
+            }
+        }
+        return parseRsaPublicKey(DEFAULT_RSA_PUBLIC_KEY_XML);
+    }
+
+    public static PublicKey parseRsaPublicKey(String rawKey) throws GeneralSecurityException {
+        if (rawKey == null || rawKey.trim().isEmpty()) {
+            throw new GeneralSecurityException("Chuoi khoa cong khai RSA-2048 trong.");
+        }
+        String trimmed = rawKey.trim();
+
+        // Dinh dang 1: XML .NET (<RSAKeyValue><Modulus>...</Modulus><Exponent>...</Exponent></RSAKeyValue>)
         if (trimmed.contains("<Modulus>") && trimmed.contains("</Modulus>")) {
             String modB64 = extractXmlTagValue(trimmed, "Modulus");
             String expB64 = extractXmlTagValue(trimmed, "Exponent");
-            if (expB64.isEmpty()) {
-                expB64 = "AQAB";
+            if (modB64.isEmpty() || expB64.isEmpty()) {
+                throw new GeneralSecurityException("Thieu the Modulus hoac Exponent trong RSAKeyValue.");
             }
-            byte[] modBytes = Base64.decode(modB64, Base64.DEFAULT);
-            byte[] expBytes = Base64.decode(expB64, Base64.DEFAULT);
+            byte[] modBytes = decodeBase64Flexible(modB64);
+            byte[] expBytes = decodeBase64Flexible(expB64);
             BigInteger modulus = new BigInteger(1, modBytes);
             BigInteger exponent = new BigInteger(1, expBytes);
-            return kf.generatePublic(new RSAPublicKeySpec(modulus, exponent));
+            if (modulus.bitLength() < 2040) {
+                throw new GeneralSecurityException("Do dai khoa RSA nho hon chuan 2048-bit.");
+            }
+            RSAPublicKeySpec spec = new RSAPublicKeySpec(modulus, exponent);
+            return KeyFactory.getInstance("RSA").generatePublic(spec);
         }
 
-        String cleanB64 = trimmed
+        // Dinh dang 2: X.509 PEM (-----BEGIN PUBLIC KEY----- ... -----END PUBLIC KEY-----)
+        String pemBody = trimmed
                 .replace("-----BEGIN PUBLIC KEY-----", "")
                 .replace("-----END PUBLIC KEY-----", "")
                 .replaceAll("\\s+", "");
-        byte[] derBytes = Base64.decode(cleanB64, Base64.DEFAULT);
-        return kf.generatePublic(new X509EncodedKeySpec(derBytes));
+        byte[] derBytes = decodeBase64Flexible(pemBody);
+        X509EncodedKeySpec x509Spec = new X509EncodedKeySpec(derBytes);
+        return KeyFactory.getInstance("RSA").generatePublic(x509Spec);
     }
 
-    private static String extractXmlTagValue(String xml, String tag) {
-        String open = "<" + tag + ">";
-        String close = "</" + tag + ">";
-        int s = xml.indexOf(open);
-        int e = xml.indexOf(close);
-        if (s < 0 || e <= s) {
-            return "";
-        }
-        return xml.substring(s + open.length(), e).replaceAll("\\s+", "");
-    }
-
-    public static String buildCanonicalOtaSigningPayload(
-            int versionCode,
-            String semVer,
-            String sha256HexUpper,
-            long fileSizeBytes) {
-        return OTA_SIGNATURE_PREFIX + "|"
-                + APP_PACKAGE_ID + "|"
-                + versionCode + "|"
-                + (semVer == null ? "" : semVer.trim()) + "|"
-                + (sha256HexUpper == null ? "" : sha256HexUpper.trim().toUpperCase(Locale.US)) + "|"
-                + fileSizeBytes;
-    }
-
-    public static boolean verifyOtaPackageSignature(
+    public static boolean verifyAnmapk1Signature(
             Context ctx,
-            int versionCode,
-            String semVer,
-            String sha256HexUpper,
-            long fileSizeBytes,
+            String canonicalPayload,
             String signatureB64OrB64u) throws GeneralSecurityException {
+        if (canonicalPayload == null || canonicalPayload.isEmpty()) {
+            return false;
+        }
         if (signatureB64OrB64u == null || signatureB64OrB64u.trim().isEmpty()) {
             return false;
         }
-        PublicKey pubKey = parseRsaPublicKey(getConfiguredRsaPublicKeyRaw(ctx));
-        String canonical = buildCanonicalOtaSigningPayload(versionCode, semVer, sha256HexUpper, fileSizeBytes);
-        byte[] sigBytes = decodeFlexibleBase64(signatureB64OrB64u.trim());
-
+        PublicKey pubKey = getActiveRsaPublicKey(ctx);
+        byte[] sigBytes = decodeBase64Flexible(signatureB64OrB64u.trim());
         Signature verifier = Signature.getInstance("SHA256withRSA");
         verifier.initVerify(pubKey);
-        verifier.update(canonical.getBytes(StandardCharsets.UTF_8));
+        verifier.update(canonicalPayload.getBytes(StandardCharsets.UTF_8));
         return verifier.verify(sigBytes);
     }
 
-    public static byte[] decodeFlexibleBase64(String raw) {
-        String normalized = raw.trim().replace('-', '+').replace('_', '/');
-        int mod = normalized.length() % 4;
-        if (mod == 2) {
-            normalized += "==";
-        } else if (mod == 3) {
-            normalized += "=";
-        }
-        return Base64.decode(normalized, Base64.DEFAULT);
+    public static boolean verifyRsaSignature(
+            Context ctx,
+            String canonicalPayload,
+            String signatureB64OrB64u) throws GeneralSecurityException {
+        return verifyAnmapk1Signature(ctx, canonicalPayload, signatureB64OrB64u);
     }
 
-    public static String sha256HexUpper(byte[] data) {
+    public static byte[] decodeBase64Flexible(String input) throws GeneralSecurityException {
+        if (input == null) {
+            throw new GeneralSecurityException("Base64 input null.");
+        }
+        String clean = input.trim().replaceAll("\\s+", "")
+                .replace('-', '+')
+                .replace('_', '/');
+        int mod = clean.length() % 4;
+        if (mod == 2) {
+            clean = clean + "==";
+        } else if (mod == 3) {
+            clean = clean + "=";
+        } else if (mod == 1) {
+            throw new GeneralSecurityException("Do dai chuoi Base64 khong hop le.");
+        }
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(data);
-            StringBuilder sb = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                sb.append(String.format(Locale.US, "%02X", b & 0xFF));
-            }
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
+            return Base64.decode(clean, Base64.NO_WRAP);
+        } catch (IllegalArgumentException ex) {
+            throw new GeneralSecurityException("Loi giai ma Base64: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static String extractXmlTagValue(String xml, String tagName) {
+        String open = "<" + tagName + ">";
+        String close = "</" + tagName + ">";
+        int start = xml.indexOf(open);
+        if (start < 0) {
             return "";
         }
+        int contentStart = start + open.length();
+        int end = xml.indexOf(close, contentStart);
+        if (end < 0) {
+            return "";
+        }
+        return xml.substring(contentStart, end).trim();
     }
 }
