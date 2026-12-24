@@ -16,12 +16,6 @@ import java.util.Locale;
  * Cau noi JSON-RPC v8.6 Unified Master danh cho ung dung An Nguyen Staff Mobile v1.5.0 (Build 9).
  * - Tai su dung tang truyen tai HTTPS Redirect an toan cua RelayApiClient (khong pha vo API v1.4 cu).
  * - Dong bo phien kep (stf_* + ANMSESS1.* han 01 gio) va du 6 vai tro RBAC tren ERP_3B.
- * - Cung cap 5 nhom Gateway phuc vu Giai doan 2 -> 5:
- *     1) Dang nhap phien kep & Quet ma QR mo khoa AdminPortal Web/PC (QR_7A_ApkQrLoginAuth.gs)
- *     2) Tu dang ky Nhan su HR OTP Gmail & Quan tri Nhan su 24 cot (HR_6A_StaffOnboardingHR.gs)
- *     3) Smart File Intake SHA-256 & Tro ly Gemini PDF AI Grounded (SI_4A + SI_4B)
- *     4) So Doanh thu E-Invoice 2023-2026, Direct Sync 2 Cong ty & Doi soat ERP (EINV_5A)
- *     5) Kho Hop dong Tron Word A4, Lai gop Thuong vu Deal P&L & Smart Delta Sync (ERP_2B/3A/3B)
  */
 public final class V86RpcBridgeClient {
 
@@ -90,10 +84,6 @@ public final class V86RpcBridgeClient {
             this.dataArr = dataArr;
         }
     }
-
-    // =========================================================================
-    // 1. DANG NHAP PHIEN KEP (stf_* + ANMSESS1.* 01 GIO) & TU LAM MOI TOKEN 1H
-    // =========================================================================
 
     public static DualLoginResult loginStaffDualV86(
             Context ctx,
@@ -204,13 +194,6 @@ public final class V86RpcBridgeClient {
         }
     }
 
-    // =========================================================================
-    // 2. BO GOI XUYEN KENH JSON-RPC v8.6 (STAFF_WINAPP_RPC_V70)
-    // =========================================================================
-
-    /**
-     * Goi bat ky ham admin* tren WebScript v8.6 (tu dong dinh kem portalKey o tham so dau tien).
-     */
     public static RpcOutcome invokeAuthenticatedRpc(
             Context ctx,
             String methodName,
@@ -235,9 +218,6 @@ public final class V86RpcBridgeClient {
         return executeWinAppChannelRpcInternal(ctx, methodName, fullArgs, timeoutMsOpt, true);
     }
 
-    /**
-     * Goi cac ham public* khong can token dang nhap (VD: Dang ky Nhan su HR OTP Gmail).
-     */
     public static RpcOutcome invokePublicRpc(
             Context ctx,
             String methodName,
@@ -314,10 +294,6 @@ public final class V86RpcBridgeClient {
         }
     }
 
-    // =========================================================================
-    // 3. GATEWAY QUET MA QR MO KHOA ADMINPORTAL WEB / PC (GIAI DOAN 2)
-    // =========================================================================
-
     public static JSONObject sendMobileQrLoginAction(
             Context ctx,
             String mobileQrAction,
@@ -349,15 +325,11 @@ public final class V86RpcBridgeClient {
         return RelayApiClient.postJsonToRelayWithTimeout(ctx, req, DEFAULT_RPC_TIMEOUT_MS);
     }
 
-    // =========================================================================
-    // 4. GATEWAY DANG KY NHAN SU HR OTP GMAIL & QUAN TRI HR (GIAI DOAN 2 & 5)
-    // =========================================================================
-
-    public static RpcOutcome getStaffHrBootstrap(Context ctx, String inviteTokenOpt) {
+    public static RpcOutcome getStaffHrBootstrap(Context ctx, String inviteCodeOpt) {
         return invokePublicRpc(
                 ctx,
                 "publicGetStaffHrBootstrapV86",
-                new Object[]{inviteTokenOpt == null ? "" : inviteTokenOpt.trim()},
+                new Object[]{inviteCodeOpt == null ? "" : inviteCodeOpt.trim()},
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
@@ -373,21 +345,15 @@ public final class V86RpcBridgeClient {
 
     public static RpcOutcome verifyGmailOtpAndCreateStaffAccount(
             Context ctx,
-            String challengeId,
             String email,
             String otp6Digits) {
-        JSONObject verifyPayload = new JSONObject();
-        try {
-            verifyPayload.put("challengeId", challengeId);
-            verifyPayload.put("personalGmail", email);
-            verifyPayload.put("email", email);
-            verifyPayload.put("otpCode", otp6Digits);
-        } catch (JSONException ignored) {
-        }
         return invokePublicRpc(
                 ctx,
                 "publicVerifyGmailOtpAndCreateStaffAccountV86",
-                new Object[]{verifyPayload},
+                new Object[]{
+                        email == null ? "" : email.trim().toLowerCase(Locale.US),
+                        otp6Digits == null ? "" : otp6Digits.trim()
+                },
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
@@ -413,15 +379,11 @@ public final class V86RpcBridgeClient {
     public static RpcOutcome createStaffOnboardingInvite(Context ctx, JSONObject inviteForm) {
         return invokeAuthenticatedRpc(
                 ctx,
-                "adminCreateStaffOnboardingInviteV86",
+                "adminCreateStaffInvitePrefillV86",
                 new Object[]{inviteForm},
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
-
-    // =========================================================================
-    // 5. GATEWAY SMART INTAKE SHA-256 & GEMINI PDF GROUNDED AI (GIAI DOAN 3)
-    // =========================================================================
 
     public static RpcOutcome checkSmartIntakeDuplicates(Context ctx, JSONArray itemsMetaArray) {
         return invokeAuthenticatedRpc(
@@ -458,10 +420,6 @@ public final class V86RpcBridgeClient {
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
-
-    // =========================================================================
-    // 6. GATEWAY SO DOANH THU E-INVOICE 2023-2026 & DIRECT SYNC (GIAI DOAN 4)
-    // =========================================================================
 
     public static RpcOutcome getEinvoiceSalesAnalytics(Context ctx, JSONObject filterOpt) {
         return invokeAuthenticatedRpc(
@@ -537,10 +495,6 @@ public final class V86RpcBridgeClient {
         );
     }
 
-    // =========================================================================
-    // 7. GATEWAY HOP DONG WORD A4, THUONG VU P&L & DELTA SYNC (GIAI DOAN 5)
-    // =========================================================================
-
     public static RpcOutcome getDataSyncFingerprints(Context ctx, String activeCompanyId) {
         return invokeAuthenticatedRpc(
                 ctx,
@@ -583,9 +537,6 @@ public final class V86RpcBridgeClient {
         );
     }
 
-    /**
-     * Tien ich tinh ma bam SHA-256 IN HOA ngay tren RAM dien thoai phuc vu Smart Intake & OTA.
-     */
     public static String computeSha256HexUpper(byte[] data) {
         if (data == null) {
             return "";
