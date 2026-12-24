@@ -244,6 +244,7 @@ public final class V86RpcBridgeClient {
             envelope.put("channel", StaffConfig.CHANNEL_WINAPP_RPC_V70);
             envelope.put("action", "staff_winapp_rpc");
             envelope.put("method", methodName);
+            envelope.put("deviceId", SecureSessionStore.getOrCreateDeviceId(ctx));
             envelope.put("args", argsArray != null ? argsArray : new JSONArray());
 
             JSONObject resp = RelayApiClient.postJsonToRelayWithTimeout(ctx, envelope, timeout);
@@ -278,10 +279,15 @@ public final class V86RpcBridgeClient {
             if (resObj != null && newExpMs <= 0L) {
                 newExpMs = resObj.optLong("sessionExpiresAtMs", 0L);
             }
+            String renewedPortalTok = resp.optString("portalSessionToken",
+                    resObj != null ? resObj.optString("portalSessionToken", "") : "");
             if (trackSessionExpiry && newExpMs > System.currentTimeMillis()) {
                 SecureSessionStore.StaffSession cur = SecureSessionStore.loadSession(ctx);
-                if (cur != null && !cur.portalSessionToken.isEmpty()) {
-                    SecureSessionStore.updatePortalSessionToken(ctx, cur.portalSessionToken, newExpMs);
+                if (cur != null) {
+                    String nextPortalTok = !renewedPortalTok.isEmpty() ? renewedPortalTok : cur.portalSessionToken;
+                    if (!nextPortalTok.isEmpty()) {
+                        SecureSessionStore.updatePortalSessionToken(ctx, nextPortalTok, newExpMs);
+                    }
                 }
             }
 
@@ -385,20 +391,29 @@ public final class V86RpcBridgeClient {
         );
     }
 
-    public static RpcOutcome checkSmartIntakeDuplicates(Context ctx, JSONArray itemsMetaArray) {
+    public static RpcOutcome getGeminiEngineStatus(Context ctx) {
         return invokeAuthenticatedRpc(
                 ctx,
-                "adminSmartIntakeCheckBatchDuplicatesV75",
-                new Object[]{itemsMetaArray},
+                "adminGetGeminiEngineStatusV76",
+                new Object[]{},
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
 
-    public static RpcOutcome analyzePdfWithGroundedGemini(Context ctx, JSONObject pdfPayload) {
+    public static RpcOutcome checkSmartIntakeDuplicates(Context ctx, JSONArray sha256List) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminSmartIntakeCheckBatchDuplicatesV75",
+                new Object[]{sha256List != null ? sha256List : new JSONArray()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome analyzePdfWithGroundedGemini(Context ctx, JSONObject docPayload) {
         return invokeAuthenticatedRpc(
                 ctx,
                 "adminAnalyzePdfWithGroundedContextV76",
-                new Object[]{pdfPayload},
+                new Object[]{docPayload != null ? docPayload : new JSONObject()},
                 HEAVY_AI_OR_XLSX_TIMEOUT_MS
         );
     }
@@ -407,7 +422,7 @@ public final class V86RpcBridgeClient {
         return invokeAuthenticatedRpc(
                 ctx,
                 "adminSmartIntakeExecuteFullSyncV75",
-                new Object[]{syncItemPayload},
+                new Object[]{syncItemPayload != null ? syncItemPayload : new JSONObject()},
                 HEAVY_AI_OR_XLSX_TIMEOUT_MS
         );
     }
@@ -421,6 +436,28 @@ public final class V86RpcBridgeClient {
         );
     }
 
+    public static RpcOutcome rerouteSmartIntakeRecord(Context ctx, JSONObject updatePayload) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminSmartIntakeRerouteAndMoveV75",
+                new Object[]{updatePayload != null ? updatePayload : new JSONObject()},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome mirrorInternalContractToCounterpart(Context ctx, String intakeId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminMirrorInternalContractToCounterpartV76",
+                new Object[]{intakeId == null ? "" : intakeId.trim()},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    // =========================================================================
+    // 6. GATEWAY SO DOANH THU E-INVOICE 2023-2026, DIRECT SYNC & BAN KE TOAN (GD 4)
+    // =========================================================================
+
     public static RpcOutcome getEinvoiceSalesAnalytics(Context ctx, JSONObject filterOpt) {
         return invokeAuthenticatedRpc(
                 ctx,
@@ -430,11 +467,18 @@ public final class V86RpcBridgeClient {
         );
     }
 
-    public static RpcOutcome previewEinvoiceSalesXlsx(Context ctx, String fileName, String xlsxBase64) {
+    public static RpcOutcome previewEinvoiceSalesXlsx(
+            Context ctx,
+            String companyIdOpt,
+            String fileName,
+            String xlsxBase64) {
         JSONObject p = new JSONObject();
         try {
-            p.put("fileName", fileName);
-            p.put("xlsxBase64", xlsxBase64);
+            if (companyIdOpt != null && !companyIdOpt.trim().isEmpty()) {
+                p.put("companyId", companyIdOpt.trim());
+            }
+            p.put("fileName", fileName == null ? "Bao_Cao_Ban_Hang.xlsx" : fileName);
+            p.put("xlsxBase64", xlsxBase64 == null ? "" : xlsxBase64);
         } catch (JSONException ignored) {
         }
         return invokeAuthenticatedRpc(
@@ -445,6 +489,10 @@ public final class V86RpcBridgeClient {
         );
     }
 
+    public static RpcOutcome previewEinvoiceSalesXlsx(Context ctx, String fileName, String xlsxBase64) {
+        return previewEinvoiceSalesXlsx(ctx, "", fileName, xlsxBase64);
+    }
+
     public static RpcOutcome importEinvoiceSalesXlsx(
             Context ctx,
             String companyId,
@@ -452,9 +500,9 @@ public final class V86RpcBridgeClient {
             String xlsxBase64) {
         JSONObject p = new JSONObject();
         try {
-            p.put("companyId", companyId);
-            p.put("fileName", fileName);
-            p.put("xlsxBase64", xlsxBase64);
+            p.put("companyId", companyId == null ? "AN_NGUYEN" : companyId);
+            p.put("fileName", fileName == null ? "Bao_Cao_Ban_Hang.xlsx" : fileName);
+            p.put("xlsxBase64", xlsxBase64 == null ? "" : xlsxBase64);
             p.put("sourceMode", "MOBILE_APK_UPLOAD_V15");
         } catch (JSONException ignored) {
         }
@@ -466,6 +514,24 @@ public final class V86RpcBridgeClient {
         );
     }
 
+    public static RpcOutcome getDualEinvoiceDirectConfig(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetDualEinvoiceDirectConfigV85",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome saveDualEinvoiceDirectConfig(Context ctx, JSONObject savePayload) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminSaveDualEinvoiceDirectConfigV85",
+                new Object[]{savePayload != null ? savePayload : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
     public static RpcOutcome runDirectEinvoiceSync(
             Context ctx,
             String companyId,
@@ -473,9 +539,9 @@ public final class V86RpcBridgeClient {
             String toDateIso) {
         JSONObject p = new JSONObject();
         try {
-            p.put("companyId", companyId);
-            p.put("fromDate", fromDateIso);
-            p.put("toDate", toDateIso);
+            p.put("companyId", companyId == null || companyId.trim().isEmpty() ? "ALL" : companyId.trim());
+            p.put("fromDate", fromDateIso == null ? "" : fromDateIso.trim());
+            p.put("toDate", toDateIso == null ? "" : toDateIso.trim());
         } catch (JSONException ignored) {
         }
         return invokeAuthenticatedRpc(
@@ -490,16 +556,122 @@ public final class V86RpcBridgeClient {
         return invokeAuthenticatedRpc(
                 ctx,
                 "adminReconcileEinvoiceWithErpV85",
-                new Object[]{companyFilter == null ? "ALL" : companyFilter},
+                new Object[]{companyFilter == null || companyFilter.trim().isEmpty() ? "ALL" : companyFilter.trim()},
                 HEAVY_AI_OR_XLSX_TIMEOUT_MS
         );
     }
+
+    public static RpcOutcome exportEinvoiceSalesCsv(Context ctx, JSONObject filterOpt) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminExportEinvoiceSalesCsvV85",
+                new Object[]{filterOpt != null ? filterOpt : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome fetchAdminPortalSnapshot(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminLoginAndList",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome pollAcbGmailNow(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminPollAcbGmailNow",
+                new Object[]{},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome getNamThanhMbPortalStatus(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetNamThanhMbPortalStatus",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome pollNamThanhMbNow(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminPollNamThanhMbNow",
+                new Object[]{},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome createNamThanhReceivableOrder(Context ctx, JSONObject orderObj) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminCreateNamThanhReceivableOrder",
+                new Object[]{orderObj != null ? orderObj : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome setNamThanhReceivableStatus(
+            Context ctx,
+            String receivableId,
+            String nextStatus) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminSetNamThanhReceivableStatus",
+                new Object[]{
+                        receivableId == null ? "" : receivableId.trim(),
+                        nextStatus == null ? "" : nextStatus.trim()
+                },
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome pushPendingDraftsToEinvoiceWeb(Context ctx, String singleDraftIdOpt) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminPushPendingDraftsToEinvoiceWeb",
+                new Object[]{singleDraftIdOpt == null ? "" : singleDraftIdOpt.trim()},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome createEinvoiceDraftFromRecord(Context ctx, JSONObject reqObj) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminCreateEinvoiceDraftFromRecord",
+                new Object[]{reqObj != null ? reqObj : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    // =========================================================================
+    // 7. GATEWAY KHO HOP DONG WORD A4, DAU THAU e-GP, DEAL P&L & DIEU HANH (GD 5)
+    // =========================================================================
 
     public static RpcOutcome getDataSyncFingerprints(Context ctx, String activeCompanyId) {
         return invokeAuthenticatedRpc(
                 ctx,
                 "adminGetDataSyncFingerprints",
                 new Object[]{StaffConfig.normalizeEntityCode(activeCompanyId)},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome lookupTaxIdAuto(
+            Context ctx,
+            String rawCodeInput,
+            boolean autoSaveToDirectory) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminLookupTaxIdAuto",
+                new Object[]{
+                        rawCodeInput == null ? "" : rawCodeInput.trim(),
+                        autoSaveToDirectory
+                },
                 DEFAULT_RPC_TIMEOUT_MS
         );
     }
@@ -513,11 +685,70 @@ public final class V86RpcBridgeClient {
         );
     }
 
+    public static RpcOutcome getContractDossierDetailAndWordText(Context ctx, String dossierId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetContractDossierDetailAndWordText",
+                new Object[]{dossierId == null ? "" : dossierId.trim()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome downloadContractDossierBase64(Context ctx, String dossierId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminDownloadContractDossierBase64",
+                new Object[]{dossierId == null ? "" : dossierId.trim()},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
     public static RpcOutcome generateAndArchiveWordContractA4(Context ctx, JSONObject wordFormPayload) {
         return invokeAuthenticatedRpc(
                 ctx,
                 "adminGenerateAndArchiveWordContractA4",
-                new Object[]{wordFormPayload},
+                new Object[]{wordFormPayload != null ? wordFormPayload : new JSONObject()},
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome getEgpSimilarContractsStatus(Context ctx, String companyId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetEgpSimilarContractsStatus",
+                new Object[]{StaffConfig.normalizeEntityCode(companyId)},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome exportEgpSimilarContractsDocxA4(
+            Context ctx,
+            String companyId,
+            JSONArray selectedMainDossierIdsOpt) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminExportEgpSimilarContractsDocxA4",
+                new Object[]{
+                        StaffConfig.normalizeEntityCode(companyId),
+                        selectedMainDossierIdsOpt != null ? selectedMainDossierIdsOpt : new JSONArray()
+                },
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome exportEgpBiddingDossierZip(
+            Context ctx,
+            String companyId,
+            JSONArray selectedMainDossierIdsOpt,
+            boolean includeLegalDocs) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminExportEgpBiddingDossierZip",
+                new Object[]{
+                        StaffConfig.normalizeEntityCode(companyId),
+                        selectedMainDossierIdsOpt != null ? selectedMainDossierIdsOpt : new JSONArray(),
+                        includeLegalDocs
+                },
                 HEAVY_AI_OR_XLSX_TIMEOUT_MS
         );
     }
@@ -530,10 +761,170 @@ public final class V86RpcBridgeClient {
                 ctx,
                 "adminGetDealProjectsPnlDashboard",
                 new Object[]{
-                        companyFilter == null ? "ALL" : companyFilter,
-                        yearFilter == null ? "ALL" : yearFilter
+                        companyFilter == null || companyFilter.trim().isEmpty() ? "ALL" : companyFilter.trim(),
+                        yearFilter == null || yearFilter.trim().isEmpty() ? "ALL" : yearFilter.trim()
                 },
                 DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome autoSyncDealsFromContractsAndBanks(
+            Context ctx,
+            String companyFilter,
+            String yearFilter) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminAutoSyncDealsFromContractsAndBanks",
+                new Object[]{
+                        companyFilter == null || companyFilter.trim().isEmpty() ? "ALL" : companyFilter.trim(),
+                        yearFilter == null || yearFilter.trim().isEmpty() ? "ALL" : yearFilter.trim()
+                },
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome getExecutiveDualSnapshot(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetExecutiveDualSnapshot",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome getWave2CoordinationDashboard(Context ctx, String activeCompanyId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminGetWave2CoordinationDashboard",
+                new Object[]{StaffConfig.normalizeEntityCode(activeCompanyId)},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome resolveManagerEscalation(
+            Context ctx,
+            JSONObject resolveObj,
+            String activeCompanyId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminResolveManagerEscalation",
+                new Object[]{
+                        resolveObj != null ? resolveObj : new JSONObject(),
+                        StaffConfig.normalizeEntityCode(activeCompanyId)
+                },
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome approveAndIssueLicenseWithPin(
+            Context ctx,
+            String signingPin,
+            JSONObject formObj) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminApproveAndIssue",
+                new Object[]{
+                        signingPin == null ? "" : signingPin.trim(),
+                        formObj != null ? formObj : new JSONObject()
+                },
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome revokeLicenseKey(Context ctx, JSONObject revokeForm) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminRevokeLicense",
+                new Object[]{revokeForm != null ? revokeForm : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome restoreRevokedLicenseKey(Context ctx, String revokeIdOrReqId) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminRestoreRevokedLicense",
+                new Object[]{revokeIdOrReqId == null ? "" : revokeIdOrReqId.trim()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome revokeStaffOnboardingInvite(Context ctx, String inviteCode) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminRevokeStaffInviteV86",
+                new Object[]{inviteCode == null ? "" : inviteCode.trim()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome syncStaffHrToMobileAccounts(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminSyncStaffHrToMobileAccountsV86",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome getMobileDevicesDashboard(Context ctx) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "staffAdminGetDashboardData",
+                new Object[]{},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome revokeMobileDeviceSession(
+            Context ctx,
+            String sessionIdOrAccount,
+            boolean revokeAllOfAccount) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "staffAdminRevokeDeviceSession",
+                new Object[]{
+                        sessionIdOrAccount == null ? "" : sessionIdOrAccount.trim(),
+                        revokeAllOfAccount
+                },
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    // =========================================================================
+    // 8. GATEWAY TRA CUU & DUYET NHANH KHO HANG WMS v8.6.5 (APK_865B)
+    // =========================================================================
+
+    public static RpcOutcome lookupWmsStockAndSerial(Context ctx, JSONObject filterOpt) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminApk865bLookupWmsStockAndSerial",
+                new Object[]{filterOpt != null ? filterOpt : new JSONObject()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome listWmsPendingQueue(Context ctx, String companyIdOpt) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminApk865bListWmsPendingQueue",
+                new Object[]{companyIdOpt == null || companyIdOpt.trim().isEmpty() ? "ALL" : companyIdOpt.trim()},
+                DEFAULT_RPC_TIMEOUT_MS
+        );
+    }
+
+    public static RpcOutcome approveWmsVoucherQuick(
+            Context ctx,
+            String voucherNoOrId,
+            boolean syncErpHooks) {
+        return invokeAuthenticatedRpc(
+                ctx,
+                "adminApk865bApproveWmsVoucherQuick",
+                new Object[]{
+                        voucherNoOrId == null ? "" : voucherNoOrId.trim(),
+                        syncErpHooks
+                },
+                HEAVY_AI_OR_XLSX_TIMEOUT_MS
         );
     }
 

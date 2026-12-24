@@ -1,6 +1,6 @@
 package com.annguyen.staff;
 
-import android.content.ClipData;
+import android.app.Activity;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -8,299 +8,305 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.List;
 import java.util.Locale;
 
 /**
- * ContentProvider thuan Android SDK goc (0 thu vien ngoai androidx.core):
- * 1) Nhanh /ota_apk/*.apk        : Chi doc (READ-ONLY) phuc vu cai de cap nhat OTA an toan.
- * 2) Nhanh /camera_capture/*.jpg : Vung dem tam thoi cap quyen ghi URI 1 lan cho trinh Camera
- *    he thong (ACTION_IMAGE_CAPTURE) de chup chung tu BBNT / Tem Serial ma KHONG can khai bao
- *    quyen CAMERA hay READ/WRITE_EXTERNAL_STORAGE trong AndroidManifest.xml.
+ * ContentProvider noi bo thuan Android SDK (0 phu thuoc AndroidX, sach quyen Ngan hang - v1.5.0 Build 9).
+ * Phuc vu 3 luong trao doi tep an toan trong vung nho dem rieng cua ung dung:
+ *   1) ota_staging/*.apk    : Cai dat ban cap nhat OTA da xac thuc SHA-256 + RSA-2048 (ANMAPK1).
+ *   2) camera_staging/*.jpg : URI dem chup anh BBNT / Tem Serial qua ACTION_IMAGE_CAPTURE (0 can quyen CAMERA).
+ *   3) shared_docs/*        : Chia se truc tiep Hop dong Word A4 (.docx), Bao cao (.csv/.xlsx), Ho so (.pdf/.zip)
+ *                             sang Zalo / Gmail / Telegram ma KHONG xin quyen READ/WRITE_EXTERNAL_STORAGE.
  */
-public final class ApkFileProvider extends ContentProvider {
+public class ApkFileProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.annguyen.staff.apkprovider";
-    public static final String OTA_SUBDIR = "ota_apk";
-    public static final String CAMERA_SUBDIR = "camera_capture";
+    public static final String AUTHORITY = StaffConfig.PACKAGE_ID + ".fileprovider";
 
-    private static final String APK_MIME = "application/vnd.android.package-archive";
-    private static final String JPEG_MIME = "image/jpeg";
+    private static final String[] DEFAULT_COLUMNS = new String[]{
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE
+    };
 
-    // =========================================================================
-    // 1. OTA APK Staging Helpers (Strictly Read-Only)
-    // =========================================================================
-    public static File getOtaStagingDir(Context ctx) {
-        File dir = new File(ctx.getCacheDir(), OTA_SUBDIR);
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        return dir;
-    }
-
-    public static void cleanOldStagedApks(Context ctx, String keepFileName) {
-        File dir = getOtaStagingDir(ctx);
-        File[] list = dir.listFiles();
-        if (list == null) {
-            return;
-        }
-        for (File f : list) {
-            if (f != null && f.isFile()) {
-                if (keepFileName == null || !keepFileName.equals(f.getName())) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                }
-            }
-        }
-    }
-
-    public static Uri buildUriForApkFile(Context ctx, File apkFile) throws IOException {
-        File stagingRoot = getOtaStagingDir(ctx).getCanonicalFile();
-        File target = apkFile.getCanonicalFile();
-        String rootPrefix = stagingRoot.getPath() + File.separator;
-        if (!target.getPath().startsWith(rootPrefix)) {
-            throw new SecurityException("Tep APK nam ngoai thu muc dem OTA an toan.");
-        }
-        return new Uri.Builder()
-                .scheme("content")
-                .authority(AUTHORITY)
-                .appendPath(OTA_SUBDIR)
-                .appendPath(target.getName())
-                .build();
-    }
-
-    public static Intent buildInstallApkIntent(Context ctx, File apkFile) throws IOException {
-        Uri contentUri = buildUriForApkFile(ctx, apkFile);
-        Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(contentUri, APK_MIME);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return intent;
-    }
-
-    // =========================================================================
-    // 2. Zero-Permission System Camera Voucher Capture Helpers (Stage 2.3)
-    // =========================================================================
-    public static File getCameraCaptureDir(Context ctx) {
-        File dir = new File(ctx.getCacheDir(), CAMERA_SUBDIR);
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        return dir;
-    }
-
-    public static void cleanTempCameraPhotos(Context ctx, String keepFileName) {
-        File dir = getCameraCaptureDir(ctx);
-        File[] list = dir.listFiles();
-        if (list == null) {
-            return;
-        }
-        for (File f : list) {
-            if (f != null && f.isFile()) {
-                if (keepFileName == null || !keepFileName.equals(f.getName())) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                }
-            }
-        }
-    }
-
-    public static File createTempCameraPhotoFile(Context ctx) throws IOException {
-        File dir = getCameraCaptureDir(ctx);
-        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        File target = new File(dir, "ANM_CAM_" + stamp + ".jpg");
-        if (target.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            target.delete();
-        }
-        //noinspection ResultOfMethodCallIgnored
-        target.createNewFile();
-        return target;
-    }
-
-    public static Uri buildUriForCameraPhoto(Context ctx, File photoFile) throws IOException {
-        File camRoot = getCameraCaptureDir(ctx).getCanonicalFile();
-        File target = photoFile.getCanonicalFile();
-        String rootPrefix = camRoot.getPath() + File.separator;
-        if (!target.getPath().startsWith(rootPrefix)) {
-            throw new SecurityException("Tep anh chup nam ngoai thu muc dem Camera an toan.");
-        }
-        return new Uri.Builder()
-                .scheme("content")
-                .authority(AUTHORITY)
-                .appendPath(CAMERA_SUBDIR)
-                .appendPath(target.getName())
-                .build();
-    }
-
-    public static Intent buildSystemCameraCaptureIntent(Context ctx, File tempPhotoFile) throws IOException {
-        Uri photoUri = buildUriForCameraPhoto(ctx, tempPhotoFile);
-        Intent captureIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-        captureIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
-        captureIntent.setClipData(ClipData.newRawUri("AnNguyenVoucherCapture", photoUri));
-        captureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        return captureIntent;
-    }
-
-    // =========================================================================
-    // 3. ContentProvider Implementation with Path-Traversal Guard
-    // =========================================================================
     @Override
     public boolean onCreate() {
         return true;
     }
 
-    private boolean isCameraUri(Uri uri) {
-        if (uri == null) {
-            return false;
+    public static Uri getUriForFile(Context ctx, File file) {
+        if (ctx == null || file == null) {
+            throw new IllegalArgumentException("Context or File must not be null.");
         }
-        List<String> segs = uri.getPathSegments();
-        return segs != null && segs.size() == 2 && CAMERA_SUBDIR.equals(segs.get(0));
-    }
-
-    private File resolveSafeScopedFile(Uri uri, boolean allowNonExistentCameraTarget) throws FileNotFoundException {
-        Context ctx = getContext();
-        if (ctx == null || uri == null) {
-            throw new FileNotFoundException("Khong xac dinh duoc Context hoac URI.");
-        }
-        List<String> segs = uri.getPathSegments();
-        if (segs == null || segs.size() != 2) {
-            throw new FileNotFoundException("Cau truc duong dan URI khong hop le.");
-        }
-        String subdir = segs.get(0);
-        String fileName = segs.get(1);
-        if (fileName == null || fileName.trim().isEmpty()
-                || fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
-            throw new FileNotFoundException("Ten tep khong hop le: " + fileName);
-        }
-
-        String lower = fileName.toLowerCase(Locale.US);
-        boolean isOta = OTA_SUBDIR.equals(subdir);
-        boolean isCam = CAMERA_SUBDIR.equals(subdir);
-        if (!isOta && !isCam) {
-            throw new FileNotFoundException(" Phan vung ContentProvider khong duoc ho tro: " + subdir);
-        }
-        if (isOta && !lower.endsWith(".apk")) {
-            throw new FileNotFoundException("Ten goi APK khong hop le: " + fileName);
-        }
-        if (isCam && !(lower.endsWith(".jpg") || lower.endsWith(".jpeg"))) {
-            throw new FileNotFoundException("Ten tep anh Camera khong hop le: " + fileName);
-        }
-
         try {
-            File baseDir = (isCam ? getCameraCaptureDir(ctx) : getOtaStagingDir(ctx)).getCanonicalFile();
-            File candidate = new File(baseDir, fileName).getCanonicalFile();
-            String rootPrefix = baseDir.getPath() + File.separator;
-            if (!candidate.getPath().startsWith(rootPrefix)) {
-                throw new FileNotFoundException("Chan truy cap vuot pham vi thu muc dem.");
+            String cacheRoot = ctx.getCacheDir().getCanonicalPath();
+            String filesRoot = ctx.getFilesDir().getCanonicalPath();
+            String targetPath = file.getCanonicalPath();
+
+            String relSegment;
+            if (targetPath.startsWith(cacheRoot)) {
+                String sub = targetPath.substring(cacheRoot.length());
+                if (sub.startsWith(File.separator)) {
+                    sub = sub.substring(1);
+                }
+                relSegment = "cache/" + sub.replace(File.separatorChar, '/');
+            } else if (targetPath.startsWith(filesRoot)) {
+                String sub = targetPath.substring(filesRoot.length());
+                if (sub.startsWith(File.separator)) {
+                    sub = sub.substring(1);
+                }
+                relSegment = "files/" + sub.replace(File.separatorChar, '/');
+            } else {
+                throw new IllegalArgumentException("File nam ngoai vung nho noi bo cua ung dung.");
             }
-            if (!candidate.exists()) {
-                if (isCam && allowNonExistentCameraTarget) {
-                    //noinspection ResultOfMethodCallIgnored
-                    candidate.createNewFile();
-                } else {
-                    throw new FileNotFoundException("Khong tim thay tep trong bo dem.");
+
+            Uri.Builder builder = new Uri.Builder()
+                    .scheme("content")
+                    .authority(AUTHORITY);
+            for (String part : relSegment.split("/")) {
+                if (!part.isEmpty()) {
+                    builder.appendPath(part);
                 }
             }
-            return candidate;
-        } catch (IOException ioEx) {
-            throw new FileNotFoundException("Loi anh xa duong dan tep: " + ioEx.getMessage());
+            return builder.build();
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("Khong phan giai duoc duong dan tep: " + ex.getMessage(), ex);
         }
     }
 
-    @Override
-    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        boolean camTarget = isCameraUri(uri);
-        String cleanMode = (mode == null || mode.isEmpty()) ? "r" : mode;
-        if (!camTarget) {
-            if (!"r".equals(cleanMode)) {
-                throw new SecurityException("Nhanh OTA ApkFileProvider chi cho phep che do doc (read-only).");
+    public static Uri buildUriForFile(Context ctx, File file) {
+        return getUriForFile(ctx, file);
+    }
+
+    public static Uri createTempCaptureUri(Context ctx, File file) {
+        return getUriForFile(ctx, file);
+    }
+
+    public static Intent buildInstallIntent(Context ctx, File apkFile) {
+        Uri apkUri = getUriForFile(ctx, apkFile);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            intent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+        }
+        return intent;
+    }
+
+    /**
+     * Luu mang byte (.docx / .pdf / .zip / .csv / .xlsx) vao cache/shared_docs va mo hop chia se Zalo / Email.
+     */
+    public static void writeAndShareDocument(
+            Activity activity,
+            String rawFileName,
+            String mimeTypeOpt,
+            byte[] dataBytes,
+            String chooserTitleOpt) throws IOException {
+        if (activity == null || dataBytes == null || dataBytes.length == 0) {
+            throw new IOException("Dữ liệu tệp chia sẻ đang trống.");
+        }
+        String safeName = (rawFileName == null || rawFileName.trim().isEmpty())
+                ? "TaiLieu_AnNguyen.docx"
+                : rawFileName.trim().replaceAll("[\\\\/:*?\"<>|]+", "_");
+
+        File shareDir = new File(activity.getCacheDir(), "shared_docs");
+        if (!shareDir.exists() && !shareDir.mkdirs()) {
+            throw new IOException("Không tạo được thư mục đệm chia sẻ tệp.");
+        }
+
+        // Don dep cac tep tam cu qua 24 gio de giu nhe bo nho may
+        File[] oldFiles = shareDir.listFiles();
+        if (oldFiles != null) {
+            long cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L;
+            for (File old : oldFiles) {
+                if (old.isFile() && old.lastModified() < cutoff) {
+                    old.delete();
+                }
             }
-            File safeApk = resolveSafeScopedFile(uri, false);
-            return ParcelFileDescriptor.open(safeApk, ParcelFileDescriptor.MODE_READ_ONLY);
         }
 
-        boolean wantsWrite = cleanMode.contains("w");
-        File safePhoto = resolveSafeScopedFile(uri, wantsWrite);
-        int pfdMode = ParcelFileDescriptor.parseMode(cleanMode);
-        return ParcelFileDescriptor.open(safePhoto, pfdMode);
+        File outFile = new File(shareDir, safeName);
+        FileOutputStream fos = new FileOutputStream(outFile);
+        try {
+            fos.write(dataBytes);
+            fos.flush();
+        } finally {
+            try {
+                fos.close();
+            } catch (IOException ignored) {
+            }
+        }
+
+        Uri contentUri = getUriForFile(activity, outFile);
+        String resolvedMime = (mimeTypeOpt != null && !mimeTypeOpt.trim().isEmpty())
+                ? mimeTypeOpt.trim()
+                : guessMimeFromName(safeName);
+
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.setType(resolvedMime);
+        sendIntent.putExtra(Intent.EXTRA_SUBJECT, safeName);
+        sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+        sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        String title = (chooserTitleOpt != null && !chooserTitleOpt.trim().isEmpty())
+                ? chooserTitleOpt.trim()
+                : ("Chia sẻ: " + safeName);
+        Intent chooser = Intent.createChooser(sendIntent, title);
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.startActivity(chooser);
+    }
+
+    private File resolveFileFromUri(Uri uri) throws FileNotFoundException {
+        Context ctx = getContext();
+        if (ctx == null || uri == null) {
+            throw new FileNotFoundException("Invalid URI or Provider Context.");
+        }
+        String path = uri.getPath();
+        if (path == null || path.contains("..")) {
+            throw new FileNotFoundException("Path traversal blocked.");
+        }
+        String clean = path.startsWith("/") ? path.substring(1) : path;
+        File baseDir;
+        String rel;
+        if (clean.startsWith("cache/")) {
+            baseDir = ctx.getCacheDir();
+            rel = clean.substring("cache/".length());
+        } else if (clean.startsWith("files/")) {
+            baseDir = ctx.getFilesDir();
+            rel = clean.substring("files/".length());
+        } else {
+            // Tuong thich nguoc voi duong dan ngan ota_staging/... cua ban v1.0 - v1.4
+            baseDir = ctx.getCacheDir();
+            rel = clean;
+        }
+        try {
+            File candidate = new File(baseDir, rel);
+            String baseCanon = baseDir.getCanonicalPath();
+            String candCanon = candidate.getCanonicalPath();
+            if (!candCanon.startsWith(baseCanon)) {
+                throw new FileNotFoundException("Unauthorized path outside sandbox.");
+            }
+            return candidate;
+        } catch (IOException ex) {
+            throw new FileNotFoundException("Canonical resolution error.");
+        }
+    }
+
+    private static String guessMimeFromName(String name) {
+        String low = name == null ? "" : name.toLowerCase(Locale.US);
+        if (low.endsWith(".apk")) {
+            return "application/vnd.android.package-archive";
+        }
+        if (low.endsWith(".docx")) {
+            return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        }
+        if (low.endsWith(".xlsx")) {
+            return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        }
+        if (low.endsWith(".pdf")) {
+            return "application/pdf";
+        }
+        if (low.endsWith(".zip")) {
+            return "application/zip";
+        }
+        if (low.endsWith(".csv")) {
+            return "text/csv";
+        }
+        if (low.endsWith(".jpg") || low.endsWith(".jpeg")) {
+            return "image/jpeg";
+        }
+        if (low.endsWith(".png")) {
+            return "image/png";
+        }
+        return "application/octet-stream";
     }
 
     @Override
-    public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
-        File safeFile;
+    public Cursor query(
+            Uri uri,
+            String[] projection,
+            String selection,
+            String[] selectionArgs,
+            String sortOrder) {
+        File file;
         try {
-            safeFile = resolveSafeScopedFile(uri, false);
-        } catch (FileNotFoundException e) {
+            file = resolveFileFromUri(uri);
+        } catch (FileNotFoundException ex) {
             return null;
         }
-        String[] cols = (projection != null && projection.length > 0)
-                ? projection
-                : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
-
-        String[] finalCols = new String[cols.length];
-        Object[] row = new Object[cols.length];
+        String[] cols = (projection != null && projection.length > 0) ? projection : DEFAULT_COLUMNS;
+        String[] outCols = new String[cols.length];
+        Object[] outVals = new Object[cols.length];
         int count = 0;
         for (String col : cols) {
             if (OpenableColumns.DISPLAY_NAME.equals(col)) {
-                finalCols[count] = OpenableColumns.DISPLAY_NAME;
-                row[count] = safeFile.getName();
+                outCols[count] = OpenableColumns.DISPLAY_NAME;
+                outVals[count] = file.getName();
                 count++;
             } else if (OpenableColumns.SIZE.equals(col)) {
-                finalCols[count] = OpenableColumns.SIZE;
-                row[count] = safeFile.length();
+                outCols[count] = OpenableColumns.SIZE;
+                outVals[count] = file.exists() ? file.length() : 0L;
                 count++;
             }
         }
         String[] trimmedCols = new String[count];
-        Object[] trimmedRow = new Object[count];
-        System.arraycopy(finalCols, 0, trimmedCols, 0, count);
-        System.arraycopy(row, 0, trimmedRow, 0, count);
+        Object[] trimmedVals = new Object[count];
+        System.arraycopy(outCols, 0, trimmedCols, 0, count);
+        System.arraycopy(outVals, 0, trimmedVals, 0, count);
 
         MatrixCursor cursor = new MatrixCursor(trimmedCols, 1);
-        cursor.addRow(trimmedRow);
+        cursor.addRow(trimmedVals);
         return cursor;
     }
 
     @Override
     public String getType(Uri uri) {
-        if (isCameraUri(uri)) {
-            return JPEG_MIME;
+        try {
+            File f = resolveFileFromUri(uri);
+            return guessMimeFromName(f.getName());
+        } catch (FileNotFoundException ex) {
+            return "application/octet-stream";
         }
-        return APK_MIME;
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        File file = resolveFileFromUri(uri);
+        int pfdMode = ParcelFileDescriptor.parseMode(mode);
+        if ((pfdMode & ParcelFileDescriptor.MODE_WRITE_ONLY) != 0
+                || (pfdMode & ParcelFileDescriptor.MODE_READ_WRITE) != 0) {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+        }
+        return ParcelFileDescriptor.open(file, pfdMode);
     }
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        throw new UnsupportedOperationException("Scoped provider does not support SQL insert.");
+        throw new UnsupportedOperationException("ApkFileProvider does not support insert.");
     }
 
     @Override
     public int delete(Uri uri, String selection, String[] selectionArgs) {
-        if (isCameraUri(uri)) {
-            try {
-                File f = resolveSafeScopedFile(uri, false);
-                return f.delete() ? 1 : 0;
-            } catch (FileNotFoundException e) {
-                return 0;
-            }
+        try {
+            File f = resolveFileFromUri(uri);
+            return (f.exists() && f.delete()) ? 1 : 0;
+        } catch (FileNotFoundException ex) {
+            return 0;
         }
-        throw new UnsupportedOperationException("Read-only OTA provider.");
     }
 
     @Override
     public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-        throw new UnsupportedOperationException("Scoped provider does not support SQL update.");
+        throw new UnsupportedOperationException("ApkFileProvider does not support update.");
     }
 }

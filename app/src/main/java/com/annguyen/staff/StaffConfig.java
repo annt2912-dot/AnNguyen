@@ -67,10 +67,6 @@ public final class StaffConfig {
             0x19, 0x19, 0x2F, 0x68, 0x63, 0x6B, 0x68, 0x63, 0x6A, 0x7B, 0x1A
     };
 
-    /**
-     * Khoa cong khai RSA-2048 mac dinh (ho tro ghi de tu GitHub Secret ANM_RSA_PUBLIC_KEY
-     * khi chay build-apk.yml hoac nhap truc tiep trong hop thoai Cau hinh OTA cua ung dung).
-     */
     public static final String DEFAULT_RSA_PUBLIC_KEY_XML =
             "<RSAKeyValue>"
             + "<Modulus>"
@@ -108,17 +104,13 @@ public final class StaffConfig {
     }
 
     public static boolean isEnglish(Context ctx) {
-        if (ctx == null) {
-            return false;
-        }
-        return prefs(ctx).getBoolean(KEY_LANG_EN, false);
+        return ctx != null && prefs(ctx).getBoolean(KEY_LANG_EN, false);
     }
 
     public static void setEnglish(Context ctx, boolean english) {
-        if (ctx == null) {
-            return;
+        if (ctx != null) {
+            prefs(ctx).edit().putBoolean(KEY_LANG_EN, english).apply();
         }
-        prefs(ctx).edit().putBoolean(KEY_LANG_EN, english).apply();
     }
 
     public static boolean toggleLanguage(Context ctx) {
@@ -176,18 +168,14 @@ public final class StaffConfig {
     }
 
     public static void resetToEmbeddedRelayEndpoint(Context ctx) {
-        if (ctx == null) {
-            return;
+        if (ctx != null) {
+            prefs(ctx).edit()
+                    .remove(KEY_CUSTOM_RELAY_URL)
+                    .remove(KEY_CUSTOM_RELAY_TOKEN)
+                    .apply();
         }
-        prefs(ctx).edit()
-                .remove(KEY_CUSTOM_RELAY_URL)
-                .remove(KEY_CUSTOM_RELAY_TOKEN)
-                .apply();
     }
 
-    /**
-     * Dung duong dan HTTPS mo cac trang giao dien WebScript (?view=staff_register, ?view=qr_approve, ...).
-     */
     public static String buildPortalViewUrl(Context ctx, String viewName, String extraQueryOpt) {
         String base = getActiveRelayUrl(ctx);
         String cleanView = viewName == null ? "" : viewName.trim();
@@ -250,8 +238,6 @@ public final class StaffConfig {
             throw new GeneralSecurityException("Chuoi khoa cong khai RSA-2048 trong.");
         }
         String trimmed = rawKey.trim();
-
-        // Dinh dang 1: XML .NET (<RSAKeyValue><Modulus>...</Modulus><Exponent>...</Exponent></RSAKeyValue>)
         if (trimmed.contains("<Modulus>") && trimmed.contains("</Modulus>")) {
             String modB64 = extractXmlTagValue(trimmed, "Modulus");
             String expB64 = extractXmlTagValue(trimmed, "Exponent");
@@ -268,8 +254,6 @@ public final class StaffConfig {
             RSAPublicKeySpec spec = new RSAPublicKeySpec(modulus, exponent);
             return KeyFactory.getInstance("RSA").generatePublic(spec);
         }
-
-        // Dinh dang 2: X.509 PEM (-----BEGIN PUBLIC KEY----- ... -----END PUBLIC KEY-----)
         String pemBody = trimmed
                 .replace("-----BEGIN PUBLIC KEY-----", "")
                 .replace("-----END PUBLIC KEY-----", "")
@@ -283,10 +267,8 @@ public final class StaffConfig {
             Context ctx,
             String canonicalPayload,
             String signatureB64OrB64u) throws GeneralSecurityException {
-        if (canonicalPayload == null || canonicalPayload.isEmpty()) {
-            return false;
-        }
-        if (signatureB64OrB64u == null || signatureB64OrB64u.trim().isEmpty()) {
+        if (canonicalPayload == null || canonicalPayload.isEmpty()
+                || signatureB64OrB64u == null || signatureB64OrB64u.trim().isEmpty()) {
             return false;
         }
         PublicKey pubKey = getActiveRsaPublicKey(ctx);
@@ -308,9 +290,7 @@ public final class StaffConfig {
         if (input == null) {
             throw new GeneralSecurityException("Base64 input null.");
         }
-        String clean = input.trim().replaceAll("\\s+", "")
-                .replace('-', '+')
-                .replace('_', '/');
+        String clean = input.trim().replaceAll("\\s+", "").replace('-', '+').replace('_', '/');
         int mod = clean.length() % 4;
         if (mod == 2) {
             clean = clean + "==";
@@ -335,9 +315,6 @@ public final class StaffConfig {
         }
         int contentStart = start + open.length();
         int end = xml.indexOf(close, contentStart);
-        if (end < 0) {
-            return "";
-        }
-        return xml.substring(contentStart, end).trim();
+        return end < 0 ? "" : xml.substring(contentStart, end).trim();
     }
 }
