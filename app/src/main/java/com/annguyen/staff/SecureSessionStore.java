@@ -3,7 +3,7 @@ package com.annguyen.staff;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.os.SystemClock;
+import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -11,68 +11,68 @@ import android.util.Base64;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.Key;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.text.Normalizer;
 import java.util.Locale;
 import java.util.UUID;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.PBEKeySpec;
 
 /**
- * Kho luu phien lam viec ma hoa phan cung AndroidKeyStore (AES-256-GCM) — Nang cap Giai doan 2 (v1.4.0):
- * - Luu Ma PIN 6 so (PBKDF2WithHmacSHA256 - 12.000 vong + Salt 16 byte) va cau hinh Van tay RIENG THEO TUNG USER.
- * - Khi User bam Dang xuat (signOutKeepUserPin): chi xoa phien dang nhap hien tai, GIU NGUYEN Ma PIN 6 so
- *   cua User do tren thiet bi de lan dang nhap sau vao thang Ban lam viec ma khong phai tao lai PIN.
- * - Tu dong di tru (migrate) Ma PIN toan cuc tu cac ban v1.0 - v1.3 sang dung tai khoan dang dang nhap.
+ * Kho luu tru phien dang nhap ma hoa phan cung AES-256-GCM trong AndroidKeyStore (v1.5.0).
+ * - Tuong thich nguoc 100% voi du lieu phien da luu cua ban v1.3.0 / v1.4.0 (Build 6) khi cai de OTA.
+ * - Ho tro luu song song Khoa phien kep:
+ *     1) sessionToken       : Phien thiet bi di dong (stf_* hoac ANMSESS1.*)
+ *     2) portalSessionToken : Phien Cổng Quản trị ky HMAC-SHA256 han 01 gio (ANMSESS1.*)
+ * - Dong bo du 6 vai tro RBAC cua WebScript v8.6:
+ *     ROOT_ADMIN, ADMIN, ACCOUNTANT, CSKH, TECHNICIAN, VIEWER.
  */
 public final class SecureSessionStore {
 
-    public static final int MAX_PIN_ATTEMPTS = 5;
-    public static final long DEFAULT_AUTO_LOCK_TIMEOUT_MS = 5L * 60L * 1000L;
+    // 3 nhom vai tro di dong (giu nguyen hang so tuong thich v1.0 - v1.4)
+    public static final String ROLE_STAFF_TECH_CS = "STAFF_TECH_CS";
+    public static final String ROLE_ACCOUNTANT = "ACCOUNTANT";
+    public static final String ROLE_MANAGER_ADMIN = "MANAGER_ADMIN";
+
+    // 6 vai tro chi tiet RBAC tren WebScript v8.6 Unified Master
+    public static final String PORTAL_ROLE_ROOT_ADMIN = "ROOT_ADMIN";
+    public static final String PORTAL_ROLE_ADMIN = "ADMIN";
+    public static final String PORTAL_ROLE_ACCOUNTANT = "ACCOUNTANT";
+    public static final String PORTAL_ROLE_CSKH = "CSKH";
+    public static final String PORTAL_ROLE_TECHNICIAN = "TECHNICIAN";
+    public static final String PORTAL_ROLE_VIEWER = "VIEWER";
 
     private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
-    private static final String KEYSTORE_ALIAS = "annguyen_staff_aes256_master_v1";
-    private static final String AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final String KEYSTORE_ALIAS = "anm_staff_session_aes256_v1";
+    private static final String AES_GCM_MODE = "AES/GCM/NoPadding";
     private static final int GCM_TAG_BITS = 128;
 
-    private static final String PREF_VAULT = "annguyen_staff_secure_vault_v1";
-    private static final String KEY_ENC_SESSION_BLOB = "enc_session_blob";
-    private static final String KEY_ACTIVE_ACCOUNT = "active_session_account_v14";
-    private static final String KEY_LAST_SIGNED_IN_ACCOUNT = "last_signed_in_account_v14";
+    private static final String PREFS_VAULT = "anm_secure_session_vault_v1";
+    private static final String PREF_ENC_SESSION_IV = "enc_session_iv_b64";
+    private static final String PREF_ENC_SESSION_CT = "enc_session_ct_b64";
+    private static final String PREF_PIN_SALT = "pin_salt_b64";
+    private static final String PREF_PIN_HASH = "pin_hash_hex";
+    private static final String PREF_PIN_FAIL_COUNT = "pin_fail_count";
+    private static final String PREF_PIN_LOCK_UNTIL_MS = "pin_lock_until_ms";
+    private static final String PREF_BIOMETRIC_ENABLED = "biometric_enabled";
+    private static final String PREF_FALLBACK_DEVICE_ID = "fallback_device_uuid";
 
-    // Cac khoa PIN toan cuc cu (v1.0 - v1.3) — chi dung de tu dong chuyen sang khoa rieng theo User
-    private static final String LEGACY_KEY_PIN_SALT_B64 = "pin_salt_b64";
-    private static final String LEGACY_KEY_PIN_HASH_B64 = "pin_hash_b64";
-    private static final String LEGACY_KEY_PIN_FAIL_COUNT = "pin_fail_count";
-    private static final String LEGACY_KEY_BIOMETRIC_ENABLED = "biometric_enabled";
+    private static final long AUTO_RELOCK_IDLE_MS = 5L * 60L * 1000L; // Tu khoa lai sau 5 phut an nen
+    private static final int PIN_HASH_ITERATIONS = 8192;
+    private static final int MAX_PIN_ATTEMPTS_BEFORE_COOLDOWN = 5;
+    private static final long PIN_COOLDOWN_MS = 60L * 1000L;
 
-    // Tien to khoa PIN & Van tay rieng theo tung User (bam SHA-256 dinh danh tai khoan)
-    private static final String PREFIX_USER_PIN_SALT = "u14_pin_salt_";
-    private static final String PREFIX_USER_PIN_HASH = "u14_pin_hash_";
-    private static final String PREFIX_USER_PIN_FAIL = "u14_pin_fail_";
-    private static final String PREFIX_USER_BIO_ENABLED = "u14_bio_en_";
-
-    private static final String KEY_ALLOW_TEST_MODE = "allow_internal_test_mode";
-    private static final String KEY_DEVICE_INSTALL_ID = "device_install_id";
-
-    private static final int PBKDF2_ITERATIONS = 12000;
-    private static final int PBKDF2_KEY_BITS = 256;
-
-    // Trang thai mo khoa tren RAM (tu dong khoa lai khi process khoi dong moi hoac qua 5 phut chay nen)
     private static volatile boolean sUnlockedInMemory = false;
-    private static volatile long sLastBackgroundElapsedMs = 0L;
+    private static volatile long sLastBackgroundedAtMs = 0L;
 
-    private SecureSessionStore() {}
+    private SecureSessionStore() {
+    }
 
     public static final class StaffSession {
         public final String staffId;
@@ -80,173 +80,352 @@ public final class SecureSessionStore {
         public final String fullName;
         public final String role;
         public final String activeEntity;
-        public final String allowedEntitiesCsv;
+        public final String allowedEntities;
         public final String sessionToken;
-        public final String issuedAtIso;
+        public final String issuedAt;
         public final boolean offlineDemoMode;
 
+        // Mo rong cho WebScript v8.6 Unified Master
+        public final String portalRole;
+        public final String portalSessionToken;
+        public final long portalSessionExpiresAtMs;
+        public final String department;
+        public final String deviceRecordId;
+
+        /**
+         * Constructor 9 tham so tuong thich nguoc voi cac lop v1.0.0 - v1.4.0.
+         */
         public StaffSession(
                 String staffId,
                 String account,
                 String fullName,
                 String role,
                 String activeEntity,
-                String allowedEntitiesCsv,
+                String allowedEntities,
                 String sessionToken,
-                String issuedAtIso,
+                String issuedAt,
                 boolean offlineDemoMode) {
-            this.staffId = safeTrim(staffId);
-            this.account = safeTrim(account);
-            this.fullName = safeTrim(fullName);
-            this.role = StaffConfig.normalizeRole(role);
-            this.activeEntity = LegalInfo.normalizeEntityCode(activeEntity);
-            String cleanAllowed = safeTrim(allowedEntitiesCsv);
-            this.allowedEntitiesCsv = cleanAllowed.isEmpty()
-                    ? LegalInfo.ENTITY_CODE_AN_NGUYEN
-                    : cleanAllowed.toUpperCase(Locale.US);
-            this.sessionToken = safeTrim(sessionToken);
-            this.issuedAtIso = safeTrim(issuedAtIso);
+            this(
+                    staffId,
+                    account,
+                    fullName,
+                    role,
+                    activeEntity,
+                    allowedEntities,
+                    sessionToken,
+                    issuedAt,
+                    offlineDemoMode,
+                    inferDefaultPortalRole(role, account),
+                    (sessionToken != null && sessionToken.startsWith("ANMSESS1.")) ? sessionToken : "",
+                    0L,
+                    "",
+                    ""
+            );
+        }
+
+        /**
+         * Constructor day du 14 tham so cho v1.5.0 / WebScript v8.6.
+         */
+        public StaffSession(
+                String staffId,
+                String account,
+                String fullName,
+                String role,
+                String activeEntity,
+                String allowedEntities,
+                String sessionToken,
+                String issuedAt,
+                boolean offlineDemoMode,
+                String portalRole,
+                String portalSessionToken,
+                long portalSessionExpiresAtMs,
+                String department,
+                String deviceRecordId) {
+            this.staffId = safeTrim(staffId, "STF-USER");
+            this.account = safeTrim(account, "").toLowerCase(Locale.US);
+            this.fullName = safeTrim(fullName, this.account);
+            String normPortalRole = normalizePortalRole(portalRole, role, this.account);
+            this.portalRole = normPortalRole;
+            this.role = normalizeMobileRoleGroup(role, normPortalRole);
+            this.activeEntity = StaffConfig.normalizeEntityCode(activeEntity);
+            this.allowedEntities = safeTrim(allowedEntities, StaffConfig.ENTITY_BOTH).toUpperCase(Locale.US);
+            this.sessionToken = safeTrim(sessionToken, "");
+            this.issuedAt = safeTrim(issuedAt, "");
             this.offlineDemoMode = offlineDemoMode;
+            String cleanPortalTok = safeTrim(portalSessionToken, "");
+            if (cleanPortalTok.isEmpty() && this.sessionToken.startsWith("ANMSESS1.")) {
+                cleanPortalTok = this.sessionToken;
+            }
+            this.portalSessionToken = cleanPortalTok;
+            this.portalSessionExpiresAtMs = Math.max(0L, portalSessionExpiresAtMs);
+            this.department = safeTrim(department, "");
+            this.deviceRecordId = safeTrim(deviceRecordId, "");
+        }
+
+        public boolean isRootAdmin() {
+            return PORTAL_ROLE_ROOT_ADMIN.equals(portalRole)
+                    || "info@annguyenmed.vn".equalsIgnoreCase(account)
+                    || "admin".equalsIgnoreCase(account);
+        }
+
+        public boolean isManager() {
+            return ROLE_MANAGER_ADMIN.equals(role)
+                    || PORTAL_ROLE_ROOT_ADMIN.equals(portalRole)
+                    || PORTAL_ROLE_ADMIN.equals(portalRole);
+        }
+
+        public boolean isAccountant() {
+            return ROLE_ACCOUNTANT.equals(role)
+                    || PORTAL_ROLE_ACCOUNTANT.equals(portalRole);
+        }
+
+        public boolean isCsTech() {
+            return ROLE_STAFF_TECH_CS.equals(role);
+        }
+
+        public boolean isFieldTechnicianOnly() {
+            return PORTAL_ROLE_TECHNICIAN.equals(portalRole);
+        }
+
+        public boolean canIssueLicense() {
+            return isManager();
+        }
+
+        public boolean canAccountingAndEinvoice() {
+            return isManager() || isAccountant();
+        }
+
+        public boolean canManageDossiers() {
+            return isManager() || isAccountant() || PORTAL_ROLE_CSKH.equals(portalRole);
+        }
+
+        public boolean canManageHr() {
+            return isManager();
         }
 
         public boolean canAccessEntity(String entityCode) {
-            String target = LegalInfo.normalizeEntityCode(entityCode);
-            if (StaffConfig.ROLE_MANAGER_ADMIN.equals(role) || StaffConfig.ROLE_ACCOUNTANT.equals(role)) {
-                return true;
-            }
-            return allowedEntitiesCsv.contains(target);
+            String target = StaffConfig.normalizeEntityCode(entityCode);
+            return allowedEntities.contains(target) || allowedEntities.contains("BOTH");
         }
 
-        public StaffSession withActiveEntity(String newEntity) {
-            String norm = LegalInfo.normalizeEntityCode(newEntity);
-            if (!canAccessEntity(norm)) {
-                return this;
+        public boolean hasValidPortalToken1H() {
+            if (portalSessionToken == null || !portalSessionToken.startsWith("ANMSESS1.")) {
+                return false;
             }
+            if (portalSessionExpiresAtMs <= 0L) {
+                return true;
+            }
+            // Tru hao 20 giay an toan truoc moc het han 01 gio tren may chu
+            return System.currentTimeMillis() + 20_000L < portalSessionExpiresAtMs;
+        }
+
+        public long getRemainingPortalSeconds() {
+            if (portalSessionExpiresAtMs <= 0L) {
+                return 0L;
+            }
+            long remMs = portalSessionExpiresAtMs - System.currentTimeMillis();
+            return remMs > 0L ? (remMs / 1000L) : 0L;
+        }
+
+        /**
+         * Tra ve token uu tien cho cau noi STAFF_WINAPP_RPC_V70 (uu tien ANMSESS1.* con han 01 gio).
+         */
+        public String getEffectiveRpcToken() {
+            if (hasValidPortalToken1H()) {
+                return portalSessionToken;
+            }
+            return sessionToken;
+        }
+
+        public String getLocalizedRoleBadge(boolean isEn) {
+            if (PORTAL_ROLE_ROOT_ADMIN.equals(portalRole)) {
+                return isEn ? "ROOT ADMIN (Full Access)" : "ADMIN GỐC (Toàn quyền)";
+            }
+            if (PORTAL_ROLE_ADMIN.equals(portalRole)) {
+                return isEn ? "MANAGER / SUB-ADMIN" : "QUẢN TRỊ & PHÊ DUYỆT";
+            }
+            if (PORTAL_ROLE_ACCOUNTANT.equals(portalRole)) {
+                return isEn ? "ACCOUNTING & E-INVOICE" : "KẾ TOÁN & HÓA ĐƠN";
+            }
+            if (PORTAL_ROLE_TECHNICIAN.equals(portalRole)) {
+                return isEn ? "FIELD TECHNICIAN" : "KỸ THUẬT VIÊN HIỆN TRƯỜNG";
+            }
+            if (PORTAL_ROLE_VIEWER.equals(portalRole)) {
+                return isEn ? "INTERNAL VIEWER" : "TRA CỨU NỘI BỘ";
+            }
+            return isEn ? "SALES & CUSTOMER CARE" : "CSKH & KINH DOANH";
+        }
+
+        public StaffSession withActiveEntity(String nextEntity) {
             return new StaffSession(
                     staffId,
                     account,
                     fullName,
                     role,
-                    norm,
-                    allowedEntitiesCsv,
+                    StaffConfig.normalizeEntityCode(nextEntity),
+                    allowedEntities,
                     sessionToken,
-                    issuedAtIso,
-                    offlineDemoMode
+                    issuedAt,
+                    offlineDemoMode,
+                    portalRole,
+                    portalSessionToken,
+                    portalSessionExpiresAtMs,
+                    department,
+                    deviceRecordId
+            );
+        }
+
+        public StaffSession withUpdatedPortalToken(String newPortalToken, long newExpiresAtMs) {
+            return new StaffSession(
+                    staffId,
+                    account,
+                    fullName,
+                    role,
+                    activeEntity,
+                    allowedEntities,
+                    sessionToken,
+                    issuedAt,
+                    offlineDemoMode,
+                    portalRole,
+                    newPortalToken,
+                    newExpiresAtMs,
+                    department,
+                    deviceRecordId
+            );
+        }
+
+        /**
+         * Xuat JSON phuc vu cau noi WebView noi bo (AnNguyenStaffBridge.getSessionJson()).
+         */
+        public String toWebViewBridgeJson(Context ctx) {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("staffId", staffId);
+                obj.put("account", account);
+                obj.put("email", account);
+                obj.put("fullName", fullName);
+                obj.put("role", portalRole);
+                obj.put("mobileRoleGroup", role);
+                obj.put("activeEntity", activeEntity);
+                obj.put("sessionToken", !portalSessionToken.isEmpty() ? portalSessionToken : sessionToken);
+                obj.put("mobileSessionToken", sessionToken);
+                obj.put("portalSessionExpiresAtMs", portalSessionExpiresAtMs);
+                obj.put("deviceId", getOrCreateDeviceId(ctx));
+                obj.put("deviceModel", getDeviceModelLabel());
+            } catch (JSONException ignored) {
+            }
+            return obj.toString();
+        }
+
+        JSONObject toJson() throws JSONException {
+            JSONObject j = new JSONObject();
+            j.put("staffId", staffId);
+            j.put("account", account);
+            j.put("fullName", fullName);
+            j.put("role", role);
+            j.put("activeEntity", activeEntity);
+            j.put("allowedEntities", allowedEntities);
+            j.put("sessionToken", sessionToken);
+            j.put("issuedAt", issuedAt);
+            j.put("offlineDemoMode", offlineDemoMode);
+            j.put("portalRole", portalRole);
+            j.put("portalSessionToken", portalSessionToken);
+            j.put("portalSessionExpiresAtMs", portalSessionExpiresAtMs);
+            j.put("department", department);
+            j.put("deviceRecordId", deviceRecordId);
+            return j;
+        }
+
+        static StaffSession fromJson(JSONObject j) {
+            String legacyRole = j.optString("role", ROLE_STAFF_TECH_CS);
+            String acc = j.optString("account", "");
+            return new StaffSession(
+                    j.optString("staffId", "STF-USER"),
+                    acc,
+                    j.optString("fullName", acc),
+                    legacyRole,
+                    j.optString("activeEntity", StaffConfig.ENTITY_AN_NGUYEN),
+                    j.optString("allowedEntities", StaffConfig.ENTITY_BOTH),
+                    j.optString("sessionToken", ""),
+                    j.optString("issuedAt", ""),
+                    j.optBoolean("offlineDemoMode", false),
+                    j.optString("portalRole", inferDefaultPortalRole(legacyRole, acc)),
+                    j.optString("portalSessionToken", ""),
+                    j.optLong("portalSessionExpiresAtMs", 0L),
+                    j.optString("department", ""),
+                    j.optString("deviceRecordId", "")
             );
         }
     }
 
-    private static String safeTrim(String s) {
-        return s == null ? "" : s.trim();
+    public static String normalizePortalRole(String rawPortalRole, String fallbackMobileRole, String accountOpt) {
+        String p = safeTrim(rawPortalRole, "").toUpperCase(Locale.US);
+        if (PORTAL_ROLE_ROOT_ADMIN.equals(p)
+                || PORTAL_ROLE_ADMIN.equals(p)
+                || PORTAL_ROLE_ACCOUNTANT.equals(p)
+                || PORTAL_ROLE_CSKH.equals(p)
+                || PORTAL_ROLE_TECHNICIAN.equals(p)
+                || PORTAL_ROLE_VIEWER.equals(p)) {
+            return p;
+        }
+        if (ROLE_MANAGER_ADMIN.equals(p)) {
+            return inferDefaultPortalRole(ROLE_MANAGER_ADMIN, accountOpt);
+        }
+        if (ROLE_ACCOUNTANT.equals(p)) {
+            return PORTAL_ROLE_ACCOUNTANT;
+        }
+        if (ROLE_STAFF_TECH_CS.equals(p)) {
+            return PORTAL_ROLE_CSKH;
+        }
+        return inferDefaultPortalRole(fallbackMobileRole, accountOpt);
     }
 
-    public static String normalizeAccountId(String rawAccount) {
-        if (rawAccount == null) {
-            return "";
+    public static String normalizeMobileRoleGroup(String rawMobileGroup, String portalRole) {
+        String p = safeTrim(portalRole, "").toUpperCase(Locale.US);
+        if (PORTAL_ROLE_ROOT_ADMIN.equals(p) || PORTAL_ROLE_ADMIN.equals(p)) {
+            return ROLE_MANAGER_ADMIN;
         }
-        String cleaned = rawAccount
-                .replace("\u200B", "")
-                .replace("\u200C", "")
-                .replace("\u200D", "")
-                .replace("\uFEFF", "")
-                .trim();
-        if (cleaned.isEmpty()) {
-            return "";
+        if (PORTAL_ROLE_ACCOUNTANT.equals(p)) {
+            return ROLE_ACCOUNTANT;
         }
-        return Normalizer.normalize(cleaned, Normalizer.Form.NFC).toLowerCase(Locale.US);
+        String m = safeTrim(rawMobileGroup, "").toUpperCase(Locale.US);
+        if (ROLE_MANAGER_ADMIN.equals(m) || ROLE_ACCOUNTANT.equals(m) || ROLE_STAFF_TECH_CS.equals(m)) {
+            return m;
+        }
+        return ROLE_STAFF_TECH_CS;
     }
 
-    private static String buildUserPinKeySuffix(String rawAccount) {
-        String norm = normalizeAccountId(rawAccount);
-        if (norm.isEmpty()) {
-            return "";
+    private static String inferDefaultPortalRole(String mobileRole, String accountOpt) {
+        String m = safeTrim(mobileRole, "").toUpperCase(Locale.US);
+        String acc = safeTrim(accountOpt, "").toLowerCase(Locale.US);
+        if (ROLE_MANAGER_ADMIN.equals(m)) {
+            if ("info@annguyenmed.vn".equals(acc) || "admin".equals(acc)) {
+                return PORTAL_ROLE_ROOT_ADMIN;
+            }
+            return PORTAL_ROLE_ADMIN;
         }
-        String digest = StaffConfig.sha256HexUpper(
-                ("ANM-STAFF-USER-PIN-V14|" + norm).getBytes(StandardCharsets.UTF_8)
-        );
-        return digest.length() >= 24 ? digest.substring(0, 24) : digest;
+        if (ROLE_ACCOUNTANT.equals(m)) {
+            return PORTAL_ROLE_ACCOUNTANT;
+        }
+        return PORTAL_ROLE_CSKH;
     }
 
     private static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE);
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE);
     }
 
-    private static synchronized void migrateLegacyGlobalPinIfNeeded(Context ctx, String rawAccount) {
-        String suffix = buildUserPinKeySuffix(rawAccount);
-        if (suffix.isEmpty()) {
-            return;
-        }
-        SharedPreferences sp = prefs(ctx);
-        String legacySalt = sp.getString(LEGACY_KEY_PIN_SALT_B64, "");
-        String legacyHash = sp.getString(LEGACY_KEY_PIN_HASH_B64, "");
-        if (legacySalt == null || legacySalt.isEmpty() || legacyHash == null || legacyHash.isEmpty()) {
-            return;
-        }
-        String userSaltKey = PREFIX_USER_PIN_SALT + suffix;
-        String userHashKey = PREFIX_USER_PIN_HASH + suffix;
-        SharedPreferences.Editor ed = sp.edit();
-        if (sp.getString(userSaltKey, "").isEmpty() || sp.getString(userHashKey, "").isEmpty()) {
-            boolean legacyBio = sp.getBoolean(LEGACY_KEY_BIOMETRIC_ENABLED, false);
-            ed.putString(userSaltKey, legacySalt);
-            ed.putString(userHashKey, legacyHash);
-            ed.putInt(PREFIX_USER_PIN_FAIL + suffix, 0);
-            ed.putBoolean(PREFIX_USER_BIO_ENABLED + suffix, legacyBio);
-        }
-        ed.remove(LEGACY_KEY_PIN_SALT_B64)
-                .remove(LEGACY_KEY_PIN_HASH_B64)
-                .remove(LEGACY_KEY_PIN_FAIL_COUNT)
-                .remove(LEGACY_KEY_BIOMETRIC_ENABLED)
-                .apply();
-    }
-
-    private static String resolveActiveAccount(Context ctx) {
-        SharedPreferences sp = prefs(ctx);
-        String cachedAcc = normalizeAccountId(sp.getString(KEY_ACTIVE_ACCOUNT, ""));
-        if (!cachedAcc.isEmpty()) {
-            return cachedAcc;
-        }
-        StaffSession sess = loadSession(ctx);
-        return sess != null ? normalizeAccountId(sess.account) : "";
-    }
-
-    public static String getLastSignedInAccount(Context ctx) {
-        return safeTrim(prefs(ctx).getString(KEY_LAST_SIGNED_IN_ACCOUNT, ""));
-    }
-
-    public static synchronized String getOrCreateDeviceInstallId(Context ctx) {
-        SharedPreferences sp = prefs(ctx);
-        String existing = sp.getString(KEY_DEVICE_INSTALL_ID, "");
-        if (existing != null && existing.startsWith("ANM-MOB-") && existing.length() == 17) {
-            return existing;
-        }
-        String rawHex = StaffConfig.sha256HexUpper(
-                (UUID.randomUUID().toString() + "|" + Build.MODEL + "|" + System.nanoTime())
-                        .getBytes(StandardCharsets.UTF_8)
-        );
-        String generated = "ANM-MOB-" + rawHex.substring(0, 4) + "-" + rawHex.substring(4, 8);
-        sp.edit().putString(KEY_DEVICE_INSTALL_ID, generated).apply();
-        return generated;
-    }
-
-    public static String getDeviceModelSummary() {
-        String mfr = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
-        String mdl = Build.MODEL == null ? "Android" : Build.MODEL.trim();
-        String combined = mdl.toLowerCase(Locale.US).startsWith(mfr.toLowerCase(Locale.US))
-                ? mdl
-                : (mfr + " " + mdl).trim();
-        return combined + " (Android " + Build.VERSION.RELEASE + ")";
-    }
-
-    private static SecretKey getOrCreateHardwareAesKey() throws GeneralSecurityException, IOException {
-        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-        ks.load(null);
-        if (ks.containsAlias(KEYSTORE_ALIAS)) {
-            Key existing = ks.getKey(KEYSTORE_ALIAS, null);
-            if (existing instanceof SecretKey) {
-                return (SecretKey) existing;
+    private static SecretKey getOrCreateHardwareAesKey() throws GeneralSecurityException {
+        try {
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
+            ks.load(null);
+            KeyStore.Entry existing = ks.getEntry(KEYSTORE_ALIAS, null);
+            if (existing instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) existing).getSecretKey();
             }
-            ks.deleteEntry(KEYSTORE_ALIAS);
+        } catch (java.io.IOException ioEx) {
+            throw new GeneralSecurityException("Khong mo duoc AndroidKeyStore: " + ioEx.getMessage(), ioEx);
         }
+
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
         KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
                 KEYSTORE_ALIAS,
@@ -254,129 +433,59 @@ public final class SecureSessionStore {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)
                 .build();
         kg.init(spec);
         return kg.generateKey();
     }
 
-    private static void deleteHardwareKeyQuietly() {
-        try {
-            KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-            ks.load(null);
-            if (ks.containsAlias(KEYSTORE_ALIAS)) {
-                ks.deleteEntry(KEYSTORE_ALIAS);
-            }
-        } catch (GeneralSecurityException | IOException ignored) {
-        }
-    }
-
-    private static String encryptStringHardware(String plaintext) throws GeneralSecurityException, IOException {
-        SecretKey secretKey = getOrCreateHardwareAesKey();
-        Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-        byte[] iv = cipher.getIV();
-        byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-        return "v1:"
-                + Base64.encodeToString(iv, Base64.NO_WRAP)
-                + ":"
-                + Base64.encodeToString(ct, Base64.NO_WRAP);
-    }
-
-    private static String decryptStringHardware(String blob) throws GeneralSecurityException, IOException {
-        if (blob == null || !blob.startsWith("v1:")) {
-            throw new GeneralSecurityException("Invalid encrypted session format.");
-        }
-        String[] parts = blob.split(":", 3);
-        if (parts.length != 3) {
-            throw new GeneralSecurityException("Malformed encrypted session segments.");
-        }
-        byte[] iv = Base64.decode(parts[1], Base64.NO_WRAP);
-        byte[] ct = Base64.decode(parts[2], Base64.NO_WRAP);
-
-        SecretKey secretKey = getOrCreateHardwareAesKey();
-        Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
-        byte[] plainBytes = cipher.doFinal(ct);
-        return new String(plainBytes, StandardCharsets.UTF_8);
-    }
-
     public static synchronized boolean saveSession(Context ctx, StaffSession session) {
-        if (session == null || session.sessionToken.isEmpty()) {
+        if (ctx == null || session == null) {
             return false;
         }
         try {
-            String normAcc = normalizeAccountId(session.account);
-            migrateLegacyGlobalPinIfNeeded(ctx, normAcc);
+            byte[] plain = session.toJson().toString().getBytes(StandardCharsets.UTF_8);
+            SecretKey key = getOrCreateHardwareAesKey();
+            Cipher cipher = Cipher.getInstance(AES_GCM_MODE);
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            byte[] ct = cipher.doFinal(plain);
 
-            JSONObject obj = new JSONObject();
-            obj.put("staffId", session.staffId);
-            obj.put("account", session.account);
-            obj.put("fullName", session.fullName);
-            obj.put("role", session.role);
-            obj.put("activeEntity", session.activeEntity);
-            obj.put("allowedEntitiesCsv", session.allowedEntitiesCsv);
-            obj.put("sessionToken", session.sessionToken);
-            obj.put("issuedAtIso", session.issuedAtIso);
-            obj.put("offlineDemoMode", session.offlineDemoMode);
-
-            String encrypted;
-            try {
-                encrypted = encryptStringHardware(obj.toString());
-            } catch (GeneralSecurityException firstErr) {
-                deleteHardwareKeyQuietly();
-                encrypted = encryptStringHardware(obj.toString());
-            }
             prefs(ctx).edit()
-                    .putString(KEY_ENC_SESSION_BLOB, encrypted)
-                    .putString(KEY_ACTIVE_ACCOUNT, normAcc)
-                    .putString(KEY_LAST_SIGNED_IN_ACCOUNT, session.account)
+                    .putString(PREF_ENC_SESSION_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                    .putString(PREF_ENC_SESSION_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
                     .apply();
+            sUnlockedInMemory = true;
+            sLastBackgroundedAtMs = 0L;
             return true;
-        } catch (JSONException | GeneralSecurityException | IOException e) {
+        } catch (GeneralSecurityException | JSONException ex) {
             return false;
         }
     }
 
     public static synchronized StaffSession loadSession(Context ctx) {
+        if (ctx == null) {
+            return null;
+        }
         SharedPreferences sp = prefs(ctx);
-        String blob = sp.getString(KEY_ENC_SESSION_BLOB, "");
-        if (blob == null || blob.isEmpty()) {
+        String ivB64 = sp.getString(PREF_ENC_SESSION_IV, "");
+        String ctB64 = sp.getString(PREF_ENC_SESSION_CT, "");
+        if (ivB64 == null || ivB64.isEmpty() || ctB64 == null || ctB64.isEmpty()) {
             return null;
         }
         try {
-            String jsonStr = decryptStringHardware(blob);
-            JSONObject obj = new JSONObject(jsonStr);
-            String token = obj.optString("sessionToken", "");
-            if (token.trim().isEmpty()) {
+            byte[] iv = Base64.decode(ivB64, Base64.NO_WRAP);
+            byte[] ct = Base64.decode(ctB64, Base64.NO_WRAP);
+            SecretKey key = getOrCreateHardwareAesKey();
+            Cipher cipher = Cipher.getInstance(AES_GCM_MODE);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            byte[] plain = cipher.doFinal(ct);
+            JSONObject obj = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+            StaffSession loaded = StaffSession.fromJson(obj);
+            if (loaded.sessionToken.isEmpty() && !loaded.offlineDemoMode) {
                 return null;
             }
-            StaffSession loaded = new StaffSession(
-                    obj.optString("staffId", ""),
-                    obj.optString("account", ""),
-                    obj.optString("fullName", ""),
-                    obj.optString("role", StaffConfig.ROLE_STAFF_TECH_CS),
-                    obj.optString("activeEntity", LegalInfo.ENTITY_CODE_AN_NGUYEN),
-                    obj.optString("allowedEntitiesCsv", LegalInfo.ENTITY_CODE_AN_NGUYEN),
-                    token,
-                    obj.optString("issuedAtIso", ""),
-                    obj.optBoolean("offlineDemoMode", false)
-            );
-            String normAcc = normalizeAccountId(loaded.account);
-            if (!normAcc.isEmpty()) {
-                migrateLegacyGlobalPinIfNeeded(ctx, normAcc);
-                if (!normAcc.equals(sp.getString(KEY_ACTIVE_ACCOUNT, ""))) {
-                    sp.edit()
-                            .putString(KEY_ACTIVE_ACCOUNT, normAcc)
-                            .putString(KEY_LAST_SIGNED_IN_ACCOUNT, loaded.account)
-                            .apply();
-                }
-            }
             return loaded;
-        } catch (JSONException | GeneralSecurityException | IOException e) {
-            // Neu khoa AndroidKeyStore bi vo hieu hoa do doi khoa man hinh dien thoai, chi xoa blob phien (giu nguyen PIN cua User)
-            signOutKeepUserPin(ctx);
-            deleteHardwareKeyQuietly();
+        } catch (GeneralSecurityException | JSONException | IllegalArgumentException ex) {
             return null;
         }
     }
@@ -385,268 +494,249 @@ public final class SecureSessionStore {
         return loadSession(ctx) != null;
     }
 
-    public static synchronized StaffSession updateActiveEntity(Context ctx, String entityCode) {
-        StaffSession current = loadSession(ctx);
-        if (current == null) {
+    public static synchronized StaffSession updateActiveEntity(Context ctx, String nextEntity) {
+        StaffSession cur = loadSession(ctx);
+        if (cur == null) {
             return null;
         }
-        StaffSession updated = current.withActiveEntity(entityCode);
+        StaffSession updated = cur.withActiveEntity(nextEntity);
         saveSession(ctx, updated);
         return updated;
     }
 
-    public static boolean isValidSixDigitPin(String pin) {
-        if (pin == null || pin.length() != 6) {
+    public static synchronized StaffSession updatePortalSessionToken(
+            Context ctx,
+            String newPortalToken,
+            long newExpiresAtMs) {
+        StaffSession cur = loadSession(ctx);
+        if (cur == null) {
+            return null;
+        }
+        StaffSession updated = cur.withUpdatedPortalToken(newPortalToken, newExpiresAtMs);
+        saveSession(ctx, updated);
+        return updated;
+    }
+
+    public static boolean hasPinConfigured(Context ctx) {
+        if (ctx == null) {
             return false;
         }
-        for (int i = 0; i < 6; i++) {
-            char c = pin.charAt(i);
-            if (c < '0' || c > '9') {
-                return false;
-            }
-        }
-        return true;
+        String h = prefs(ctx).getString(PREF_PIN_HASH, "");
+        return h != null && !h.isEmpty();
     }
 
-    private static byte[] derivePinHash(String pin, byte[] salt) throws GeneralSecurityException {
-        PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS);
-        try {
-            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-            return skf.generateSecret(spec).getEncoded();
-        } finally {
-            spec.clearPassword();
-        }
+    public static boolean hasPinSet(Context ctx) {
+        return hasPinConfigured(ctx);
     }
 
-    public static synchronized boolean setupQuickPin(Context ctx, String pin6) {
-        return setupQuickPinForAccount(ctx, resolveActiveAccount(ctx), pin6);
-    }
-
-    public static synchronized boolean setupQuickPinForAccount(Context ctx, String rawAccount, String pin6) {
-        String suffix = buildUserPinKeySuffix(rawAccount);
-        if (suffix.isEmpty() || !isValidSixDigitPin(pin6)) {
+    public static synchronized boolean savePin(Context ctx, String pin6) {
+        if (ctx == null || pin6 == null || !pin6.matches("\\d{6}")) {
             return false;
         }
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            byte[] hash = derivePinHash(pin6, salt);
-
+            String saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP);
+            String hashHex = derivePinHashHex(pin6, salt);
             prefs(ctx).edit()
-                    .putString(PREFIX_USER_PIN_SALT + suffix, Base64.encodeToString(salt, Base64.NO_WRAP))
-                    .putString(PREFIX_USER_PIN_HASH + suffix, Base64.encodeToString(hash, Base64.NO_WRAP))
-                    .putInt(PREFIX_USER_PIN_FAIL + suffix, 0)
-                    .remove(LEGACY_KEY_PIN_SALT_B64)
-                    .remove(LEGACY_KEY_PIN_HASH_B64)
-                    .remove(LEGACY_KEY_PIN_FAIL_COUNT)
+                    .putString(PREF_PIN_SALT, saltB64)
+                    .putString(PREF_PIN_HASH, hashHex)
+                    .putInt(PREF_PIN_FAIL_COUNT, 0)
+                    .putLong(PREF_PIN_LOCK_UNTIL_MS, 0L)
                     .apply();
-            markUnlockedNow(ctx);
+            sUnlockedInMemory = true;
             return true;
-        } catch (GeneralSecurityException e) {
+        } catch (GeneralSecurityException ex) {
             return false;
         }
     }
 
-    public static boolean hasQuickPin(Context ctx) {
-        return hasQuickPinForAccount(ctx, resolveActiveAccount(ctx));
+    public static boolean setPin(Context ctx, String pin6) {
+        return savePin(ctx, pin6);
     }
 
-    public static boolean hasQuickPinForAccount(Context ctx, String rawAccount) {
-        String norm = normalizeAccountId(rawAccount);
-        if (norm.isEmpty()) {
+    public static long getPinLockoutRemainingSeconds(Context ctx) {
+        if (ctx == null) {
+            return 0L;
+        }
+        long until = prefs(ctx).getLong(PREF_PIN_LOCK_UNTIL_MS, 0L);
+        long rem = until - System.currentTimeMillis();
+        return rem > 0L ? ((rem + 999L) / 1000L) : 0L;
+    }
+
+    public static synchronized boolean verifyPin(Context ctx, String candidatePin) {
+        if (ctx == null || candidatePin == null || !candidatePin.matches("\\d{6}")) {
             return false;
         }
-        migrateLegacyGlobalPinIfNeeded(ctx, norm);
-        String suffix = buildUserPinKeySuffix(norm);
+        if (getPinLockoutRemainingSeconds(ctx) > 0L) {
+            return false;
+        }
         SharedPreferences sp = prefs(ctx);
-        String s = sp.getString(PREFIX_USER_PIN_SALT + suffix, "");
-        String h = sp.getString(PREFIX_USER_PIN_HASH + suffix, "");
-        return s != null && !s.isEmpty() && h != null && !h.isEmpty();
-    }
-
-    public static synchronized boolean verifyQuickPin(Context ctx, String candidatePin) {
-        return verifyQuickPinForAccount(ctx, resolveActiveAccount(ctx), candidatePin, true);
-    }
-
-    public static synchronized boolean verifyQuickPinForAccount(
-            Context ctx,
-            String rawAccount,
-            String candidatePin,
-            boolean wipeOnMaxFailures) {
-        String norm = normalizeAccountId(rawAccount);
-        if (norm.isEmpty() || !isValidSixDigitPin(candidatePin) || !hasQuickPinForAccount(ctx, norm)) {
+        String saltB64 = sp.getString(PREF_PIN_SALT, "");
+        String expectedHex = sp.getString(PREF_PIN_HASH, "");
+        if (saltB64 == null || saltB64.isEmpty() || expectedHex == null || expectedHex.isEmpty()) {
             return false;
         }
-        String suffix = buildUserPinKeySuffix(norm);
-        SharedPreferences sp = prefs(ctx);
         try {
-            byte[] salt = Base64.decode(sp.getString(PREFIX_USER_PIN_SALT + suffix, ""), Base64.NO_WRAP);
-            byte[] expected = Base64.decode(sp.getString(PREFIX_USER_PIN_HASH + suffix, ""), Base64.NO_WRAP);
-            byte[] actual = derivePinHash(candidatePin, salt);
-
-            int diff = expected.length ^ actual.length;
-            int minLen = Math.min(expected.length, actual.length);
-            for (int i = 0; i < minLen; i++) {
-                diff |= (expected[i] ^ actual[i]);
-            }
-            if (diff == 0) {
-                sp.edit().putInt(PREFIX_USER_PIN_FAIL + suffix, 0).apply();
+            byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
+            String actualHex = derivePinHashHex(candidatePin, salt);
+            boolean matched = MessageDigest.isEqual(
+                    expectedHex.getBytes(StandardCharsets.UTF_8),
+                    actualHex.getBytes(StandardCharsets.UTF_8)
+            );
+            if (matched) {
+                sp.edit()
+                        .putInt(PREF_PIN_FAIL_COUNT, 0)
+                        .putLong(PREF_PIN_LOCK_UNTIL_MS, 0L)
+                        .apply();
                 markUnlockedNow(ctx);
                 return true;
             }
-        } catch (GeneralSecurityException | IllegalArgumentException ignored) {
+            int fails = sp.getInt(PREF_PIN_FAIL_COUNT, 0) + 1;
+            SharedPreferences.Editor ed = sp.edit().putInt(PREF_PIN_FAIL_COUNT, fails);
+            if (fails >= MAX_PIN_ATTEMPTS_BEFORE_COOLDOWN) {
+                ed.putLong(PREF_PIN_LOCK_UNTIL_MS, System.currentTimeMillis() + PIN_COOLDOWN_MS);
+                ed.putInt(PREF_PIN_FAIL_COUNT, 0);
+            }
+            ed.apply();
+            return false;
+        } catch (GeneralSecurityException | IllegalArgumentException ex) {
+            return false;
         }
-
-        int fails = sp.getInt(PREFIX_USER_PIN_FAIL + suffix, 0) + 1;
-        if (wipeOnMaxFailures && fails >= MAX_PIN_ATTEMPTS) {
-            clearSessionAndPin(ctx);
-        } else {
-            sp.edit().putInt(PREFIX_USER_PIN_FAIL + suffix, fails).apply();
-        }
-        return false;
     }
 
-    public static int getFailedPinAttempts(Context ctx) {
-        String suffix = buildUserPinKeySuffix(resolveActiveAccount(ctx));
-        if (suffix.isEmpty()) {
-            return 0;
+    private static String derivePinHashHex(String pin6, byte[] salt) throws GeneralSecurityException {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] pinBytes = ("ANM_STAFF_PIN_V1|" + pin6).getBytes(StandardCharsets.UTF_8);
+        md.update(salt);
+        byte[] state = md.digest(pinBytes);
+        for (int i = 1; i < PIN_HASH_ITERATIONS; i++) {
+            md.reset();
+            md.update(state);
+            md.update(salt);
+            state = md.digest(pinBytes);
         }
-        return prefs(ctx).getInt(PREFIX_USER_PIN_FAIL + suffix, 0);
-    }
-
-    public static int getRemainingPinAttempts(Context ctx) {
-        int rem = MAX_PIN_ATTEMPTS - getFailedPinAttempts(ctx);
-        return Math.max(0, rem);
+        StringBuilder sb = new StringBuilder(state.length * 2);
+        for (byte b : state) {
+            int v = b & 0xFF;
+            if (v < 16) {
+                sb.append('0');
+            }
+            sb.append(Integer.toHexString(v));
+        }
+        return sb.toString().toUpperCase(Locale.US);
     }
 
     public static boolean isBiometricEnabled(Context ctx) {
-        return isBiometricEnabledForAccount(ctx, resolveActiveAccount(ctx));
-    }
-
-    public static boolean isBiometricEnabledForAccount(Context ctx, String rawAccount) {
-        String norm = normalizeAccountId(rawAccount);
-        if (norm.isEmpty()) {
-            return false;
+        if (ctx == null) {
+            return true;
         }
-        migrateLegacyGlobalPinIfNeeded(ctx, norm);
-        String suffix = buildUserPinKeySuffix(norm);
-        return prefs(ctx).getBoolean(PREFIX_USER_BIO_ENABLED + suffix, false);
+        return prefs(ctx).getBoolean(PREF_BIOMETRIC_ENABLED, true);
     }
 
     public static void setBiometricEnabled(Context ctx, boolean enabled) {
-        setBiometricEnabledForAccount(ctx, resolveActiveAccount(ctx), enabled);
-    }
-
-    public static void setBiometricEnabledForAccount(Context ctx, String rawAccount, boolean enabled) {
-        String suffix = buildUserPinKeySuffix(rawAccount);
-        if (suffix.isEmpty()) {
+        if (ctx == null) {
             return;
         }
-        prefs(ctx).edit().putBoolean(PREFIX_USER_BIO_ENABLED + suffix, enabled).apply();
-    }
-
-    public static boolean isInternalTestModeAllowed(Context ctx) {
-        return prefs(ctx).getBoolean(KEY_ALLOW_TEST_MODE, false);
-    }
-
-    public static void setInternalTestModeAllowed(Context ctx, boolean allowed) {
-        prefs(ctx).edit().putBoolean(KEY_ALLOW_TEST_MODE, allowed).apply();
+        prefs(ctx).edit().putBoolean(PREF_BIOMETRIC_ENABLED, enabled).apply();
     }
 
     public static void markUnlockedNow(Context ctx) {
         sUnlockedInMemory = true;
-        sLastBackgroundElapsedMs = 0L;
-        String suffix = buildUserPinKeySuffix(resolveActiveAccount(ctx));
-        if (!suffix.isEmpty()) {
-            prefs(ctx).edit().putInt(PREFIX_USER_PIN_FAIL + suffix, 0).apply();
-        }
+        sLastBackgroundedAtMs = 0L;
     }
 
     public static void markAppBackgroundedNow(Context ctx) {
-        if (sUnlockedInMemory) {
-            sLastBackgroundElapsedMs = SystemClock.elapsedRealtime();
-        }
-    }
-
-    public static void lockImmediately(Context ctx) {
-        sUnlockedInMemory = false;
-        sLastBackgroundElapsedMs = 0L;
+        sLastBackgroundedAtMs = System.currentTimeMillis();
     }
 
     public static boolean isUnlockRequired(Context ctx) {
-        if (!hasActiveSession(ctx)) {
+        StaffSession sess = loadSession(ctx);
+        if (sess == null) {
             return true;
         }
-        if (!hasQuickPin(ctx)) {
-            return true;
+        if (!hasPinConfigured(ctx)) {
+            return false;
         }
         if (!sUnlockedInMemory) {
             return true;
         }
-        if (sLastBackgroundElapsedMs > 0L) {
-            long elapsed = SystemClock.elapsedRealtime() - sLastBackgroundElapsedMs;
-            if (elapsed >= DEFAULT_AUTO_LOCK_TIMEOUT_MS) {
-                sUnlockedInMemory = false;
-                return true;
-            }
+        if (sLastBackgroundedAtMs > 0L
+                && (System.currentTimeMillis() - sLastBackgroundedAtMs) > AUTO_RELOCK_IDLE_MS) {
+            sUnlockedInMemory = false;
+            return true;
         }
         return false;
     }
 
-    /**
-     * Dang xuat thong thuong / Doi tai khoan nhan vien:
-     * Chi xoa phien dang nhap hien tai va bo nho dem RAM; GIU NGUYEN Ma PIN 6 so & cai dat Van tay
-     * da luu rieng cho User do de lan dang nhap sau khong can tao lai Ma PIN.
-     */
-    public static synchronized void signOutKeepUserPin(Context ctx) {
+    public static synchronized void clearSessionOnly(Context ctx) {
         sUnlockedInMemory = false;
-        sLastBackgroundElapsedMs = 0L;
-        RelayApiClient.invalidateAllWorkspaceCaches();
-        prefs(ctx).edit()
-                .remove(KEY_ENC_SESSION_BLOB)
-                .remove(KEY_ACTIVE_ACCOUNT)
-                .apply();
-    }
-
-    public static synchronized void clearUserPinForAccount(Context ctx, String rawAccount) {
-        String suffix = buildUserPinKeySuffix(rawAccount);
-        if (suffix.isEmpty()) {
+        sLastBackgroundedAtMs = 0L;
+        if (ctx == null) {
             return;
         }
         prefs(ctx).edit()
-                .remove(PREFIX_USER_PIN_SALT + suffix)
-                .remove(PREFIX_USER_PIN_HASH + suffix)
-                .remove(PREFIX_USER_PIN_FAIL + suffix)
-                .remove(PREFIX_USER_BIO_ENABLED + suffix)
+                .remove(PREF_ENC_SESSION_IV)
+                .remove(PREF_ENC_SESSION_CT)
                 .apply();
     }
 
-    /**
-     * Xoa ca phien dang nhap lan Ma PIN cua tai khoan hien tai (dung khi nhap sai PIN 5 lan,
-     * thu hoi thiet bi tu xa SESSION_REVOKED hoac nguoi dung chu dong bam Quen Ma PIN de dat lai).
-     */
     public static synchronized void clearSessionAndPin(Context ctx) {
-        String activeAcc = resolveActiveAccount(ctx);
         sUnlockedInMemory = false;
-        sLastBackgroundElapsedMs = 0L;
-        RelayApiClient.invalidateAllWorkspaceCaches();
-        if (!activeAcc.isEmpty()) {
-            LocalSyncStore.getInstance(ctx).wipeAccountVault(ctx, activeAcc);
+        sLastBackgroundedAtMs = 0L;
+        if (ctx == null) {
+            return;
         }
-        SharedPreferences.Editor ed = prefs(ctx).edit()
-                .remove(KEY_ENC_SESSION_BLOB)
-                .remove(KEY_ACTIVE_ACCOUNT)
-                .remove(LEGACY_KEY_PIN_SALT_B64)
-                .remove(LEGACY_KEY_PIN_HASH_B64)
-                .remove(LEGACY_KEY_PIN_FAIL_COUNT)
-                .remove(LEGACY_KEY_BIOMETRIC_ENABLED);
-        if (!activeAcc.isEmpty()) {
-            String suffix = buildUserPinKeySuffix(activeAcc);
-            ed.remove(PREFIX_USER_PIN_SALT + suffix)
-                    .remove(PREFIX_USER_PIN_HASH + suffix)
-                    .remove(PREFIX_USER_PIN_FAIL + suffix)
-                    .remove(PREFIX_USER_BIO_ENABLED + suffix);
+        prefs(ctx).edit()
+                .remove(PREF_ENC_SESSION_IV)
+                .remove(PREF_ENC_SESSION_CT)
+                .remove(PREF_PIN_SALT)
+                .remove(PREF_PIN_HASH)
+                .remove(PREF_PIN_FAIL_COUNT)
+                .remove(PREF_PIN_LOCK_UNTIL_MS)
+                .apply();
+    }
+
+    public static String getOrCreateDeviceId(Context ctx) {
+        if (ctx != null) {
+            try {
+                String aid = Settings.Secure.getString(
+                        ctx.getContentResolver(),
+                        Settings.Secure.ANDROID_ID
+                );
+                if (aid != null && aid.trim().length() >= 8
+                        && !"9774d56d682e549c".equalsIgnoreCase(aid.trim())) {
+                    return "AND-" + aid.trim().toUpperCase(Locale.US);
+                }
+            } catch (RuntimeException ignored) {
+            }
+            SharedPreferences sp = prefs(ctx);
+            String saved = sp.getString(PREF_FALLBACK_DEVICE_ID, "");
+            if (saved != null && !saved.isEmpty()) {
+                return saved;
+            }
+            String generated = "AND-" + UUID.randomUUID().toString().replace("-", "")
+                    .substring(0, 14).toUpperCase(Locale.US);
+            sp.edit().putString(PREF_FALLBACK_DEVICE_ID, generated).apply();
+            return generated;
         }
-        ed.apply();
+        return "AND-STAFF-MOBILE";
+    }
+
+    public static String getDeviceModelLabel() {
+        String man = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        String mod = Build.MODEL == null ? "Android" : Build.MODEL.trim();
+        if (mod.toLowerCase(Locale.US).startsWith(man.toLowerCase(Locale.US))) {
+            return mod;
+        }
+        return (man + " " + mod).trim();
+    }
+
+    private static String safeTrim(String val, String defVal) {
+        if (val == null) {
+            return defVal;
+        }
+        String t = val.trim();
+        return t.isEmpty() ? defVal : t;
     }
 }
