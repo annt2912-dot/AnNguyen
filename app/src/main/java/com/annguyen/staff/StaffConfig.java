@@ -31,6 +31,12 @@ public final class StaffConfig {
     public static final String ENTITY_NAM_THANH = "NAM_THANH";
     public static final String ENTITY_BOTH = "AN_NGUYEN,NAM_THANH";
 
+    public static final String ROLE_MANAGER_ADMIN = "MANAGER_ADMIN";
+    public static final String ROLE_ACCOUNTANT = "ACCOUNTANT";
+    public static final String ROLE_STAFF_TECH_CS = "STAFF_TECH_CS";
+    public static final String OTA_CHANNEL = "Staff_Apk_Releases";
+    public static final String ANMAPK1_PREFIX = "ANMAPK1";
+
     public static final String CHANNEL_MOBILE_V1 = "ANM_STAFF_MOBILE_V1";
     public static final String CHANNEL_WINAPP_RPC_V70 = "STAFF_WINAPP_RPC_V70";
     public static final String CHANNEL_HR_ONBOARDING_V86 = "STAFF_HR_ONBOARDING_V86";
@@ -117,6 +123,47 @@ public final class StaffConfig {
         boolean next = !isEnglish(ctx);
         setEnglish(ctx, next);
         return next;
+    }
+
+    public static void setAppLang(Context ctx, String langCode) {
+        setEnglish(ctx, "en".equalsIgnoreCase(langCode));
+    }
+
+    public static String getAppLang(Context ctx) {
+        return isEnglish(ctx) ? "en" : "vi";
+    }
+
+    public static String getRoleShortBadge(String role, boolean isEn) {
+        String r = role == null ? "" : role.trim().toUpperCase(Locale.US);
+        if (ROLE_MANAGER_ADMIN.equals(r) || "ROOT_ADMIN".equals(r) || "ADMIN".equals(r)) {
+            return isEn ? "Manager" : "Quản lý";
+        }
+        if (ROLE_ACCOUNTANT.equals(r)) {
+            return isEn ? "Accounting" : "Kế toán";
+        }
+        return isEn ? "CS · Tech" : "CSKH · KT";
+    }
+
+    public static String getRoleDisplayName(String role, boolean isEn) {
+        String r = role == null ? "" : role.trim().toUpperCase(Locale.US);
+        if (ROLE_MANAGER_ADMIN.equals(r) || "ROOT_ADMIN".equals(r) || "ADMIN".equals(r)) {
+            return isEn ? "Manager / Executive" : "Quản lý / Ban Giám đốc";
+        }
+        if (ROLE_ACCOUNTANT.equals(r)) {
+            return isEn ? "Accountant & E-Invoice" : "Kế toán & Hóa đơn";
+        }
+        return isEn ? "Sales · CS · Field Tech" : "Kinh doanh · CSKH · Kỹ thuật";
+    }
+
+    public static String buildAnmapk1CanonicalPayload(
+            int versionCode,
+            String semVer,
+            String sha256HexUpper,
+            long fileSizeBytes) {
+        return ANMAPK1_PREFIX + "|" + PACKAGE_ID + "|" + versionCode + "|"
+                + (semVer == null ? "" : semVer.trim()) + "|"
+                + (sha256HexUpper == null ? "" : sha256HexUpper.trim().toUpperCase(Locale.US)) + "|"
+                + fileSizeBytes;
     }
 
     public static boolean isUsingCustomRelayEndpoint(Context ctx) {

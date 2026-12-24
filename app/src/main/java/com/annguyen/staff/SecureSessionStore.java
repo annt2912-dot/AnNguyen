@@ -372,14 +372,14 @@ public final class SecureSessionStore {
         return loadSession(ctx) != null;
     }
 
-    public static void updateActiveEntity(Context ctx, String newEntity) {
+    public static StaffSession updateActiveEntity(Context ctx, String newEntity) {
         StaffSession cur = loadSession(ctx);
         if (cur == null) {
-            return;
+            return null;
         }
         String norm = StaffConfig.normalizeEntityCode(newEntity);
         if (!cur.canAccessEntity(norm)) {
-            return;
+            return cur;
         }
         StaffSession updated = new StaffSession(
                 cur.staffId,
@@ -398,6 +398,40 @@ public final class SecureSessionStore {
                 cur.deviceRecordId
         );
         saveSession(ctx, updated);
+        return updated;
+    }
+
+    // Legacy v1.0 - v1.4 compatibility aliases
+    public static String getOrCreateDeviceInstallId(Context ctx) {
+        return getOrCreateDeviceId(ctx);
+    }
+
+    public static boolean hasQuickPin(Context ctx) {
+        return hasPinConfigured(ctx);
+    }
+
+    public static boolean isValidSixDigitPin(String pin) {
+        return pin != null && pin.trim().matches("\\d{6}");
+    }
+
+    public static boolean setupQuickPin(Context ctx, String pin6) {
+        if (!isValidSixDigitPin(pin6)) {
+            return false;
+        }
+        savePin(ctx, pin6.trim());
+        return true;
+    }
+
+    public static boolean verifyQuickPin(Context ctx, String pin6) {
+        return verifyPin(ctx, pin6);
+    }
+
+    public static int getRemainingPinAttempts(Context ctx) {
+        if (ctx == null) {
+            return 0;
+        }
+        int fails = prefs(ctx).getInt(KEY_PIN_FAILS, 0);
+        return Math.max(0, MAX_PIN_ATTEMPTS - fails);
     }
 
     public static void updatePortalSessionToken(Context ctx, String newPortalToken, long newExpiresAtMs) {
