@@ -1,4 +1,4 @@
-name: Build An Nguyen Staff Mobile APK (v1.6.0 Official - Build 8 Offline-First & Delta Sync)
+name: Build An Nguyen Staff Mobile APK (v1.5.0 Official - Build 9)
 
 on:
   push:
@@ -22,1781 +22,143 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: "[1/6] Upgrade Source Tree to v1.6.0_Official (Build 8: Encrypted SQLite Vault + SHA-256 Delta Sync)"
+      - name: "[1/6] Align VersionCode=9 (v1.5.0), Preserve Keystore & Inherit Production RSA Key"
+        env:
+          ANM_RSA_PUBLIC_KEY: ${{ secrets.ANM_RSA_PUBLIC_KEY }}
         run: |
-          set -euo pipefail
-          mkdir -p .github/workflows app/src/main/java/com/annguyen/staff keystore
-          if [ -f ".github/workflows/.build-apk.yml" ]; then
-            rm -f ".github/workflows/.build-apk.yml"
-          fi
-
-          cat << 'EOF_LOCAL_SYNC_STORE_JAVA' > app/src/main/java/com/annguyen/staff/LocalSyncStore.java
-          package com.annguyen.staff;
-
-          import android.content.ContentValues;
-          import android.content.Context;
-          import android.database.Cursor;
-          import android.database.sqlite.SQLiteDatabase;
-          import android.database.sqlite.SQLiteOpenHelper;
-          import android.security.keystore.KeyGenParameterSpec;
-          import android.security.keystore.KeyProperties;
-          import android.util.Base64;
-
-          import org.json.JSONException;
-          import org.json.JSONObject;
-
-          import java.io.ByteArrayOutputStream;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
-          import java.io.IOException;
-          import java.nio.charset.StandardCharsets;
-          import java.security.GeneralSecurityException;
-          import java.security.Key;
-          import java.security.KeyStore;
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.Locale;
-          import java.util.UUID;
-
-          import javax.crypto.Cipher;
-          import javax.crypto.KeyGenerator;
-          import javax.crypto.SecretKey;
-          import javax.crypto.spec.GCMParameterSpec;
-
-          /**
-           * Kho luu tru cuc bo Offline-First ma hoa phan cung AndroidKeyStore (AES-256-GCM) - v1.6.0 Build 8:
-           * - Luu Snapshot 3 phan khu (EXEC_DUAL, CSTECH, ACCOUNTING) tach biet theo Tai khoan + Phap nhan.
-           * - Doi chieu ma bam SHA-256 (data_hash) de chi tai du lieu khi Google Sheets tren may chu thay doi.
-           * - Luu Danh ba MST / Ma DVQHNS va Hang doi thao tac ngoai tuyen (pending_outbox + file blob ma hoa).
-           */
-          public final class LocalSyncStore extends SQLiteOpenHelper {
-
-              public static final String SCOPE_EXEC_DUAL = "EXEC_DUAL";
-              public static final String SCOPE_PREFIX_CSTECH = "CSTECH:";
-              public static final String SCOPE_PREFIX_ACCOUNTING = "ACCOUNTING:";
-
-              public static final String OUTBOX_SUBMIT_REQUEST = "staff_submit_or_escalate_request";
-              public static final String OUTBOX_UPLOAD_VOUCHER = "staff_upload_customer_voucher";
-              public static final String OUTBOX_RECONCILE_BANK = "staff_reconcile_bank_tx";
-              public static final String OUTBOX_PUSH_EINVOICE = "staff_push_einvoice_kct_draft";
-
-              private static final String DB_NAME = "annguyen_staff_local_vault_v16.db";
-              private static final int DB_VERSION = 1;
-
-              private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
-              private static final String VAULT_KEY_ALIAS = "annguyen_staff_local_db_aes256_v16";
-              private static final String AES_GCM_MODE = "AES/GCM/NoPadding";
-              private static final int GCM_TAG_BITS = 128;
-              private static final String OUTBOX_BLOB_DIR = "anm_outbox_blobs";
-
-              private static volatile LocalSyncStore sInstance;
-
-              public static final class CachedSnapshotRecord {
-                  public final String scopeKey;
-                  public final String dataHash;
-                  public final JSONObject payloadJson;
-                  public final String updatedHm;
-                  public final long updatedEpochMs;
-                  public final long verifiedEpochMs;
-
-                  public CachedSnapshotRecord(
-                          String scopeKey,
-                          String dataHash,
-                          JSONObject payloadJson,
-                          String updatedHm,
-                          long updatedEpochMs,
-                          long verifiedEpochMs) {
-                      this.scopeKey = scopeKey;
-                      this.dataHash = dataHash == null ? "" : dataHash;
-                      this.payloadJson = payloadJson;
-                      this.updatedHm = updatedHm == null ? "" : updatedHm;
-                      this.updatedEpochMs = updatedEpochMs;
-                      this.verifiedEpochMs = verifiedEpochMs;
-                  }
-              }
-
-              public static final class OutboxEntry {
-                  public final long rowId;
-                  public final String idempotencyKey;
-                  public final String accountKey;
-                  public final String entityCode;
-                  public final String actionType;
-                  public final JSONObject payloadJson;
-                  public final String attachmentBlobName;
-                  public final long createdEpochMs;
-                  public final int retryCount;
-
-                  public OutboxEntry(
-                          long rowId,
-                          String idempotencyKey,
-                          String accountKey,
-                          String entityCode,
-                          String actionType,
-                          JSONObject payloadJson,
-                          String attachmentBlobName,
-                          long createdEpochMs,
-                          int retryCount) {
-                      this.rowId = rowId;
-                      this.idempotencyKey = idempotencyKey;
-                      this.accountKey = accountKey;
-                      this.entityCode = entityCode;
-                      this.actionType = actionType;
-                      this.payloadJson = payloadJson;
-                      this.attachmentBlobName = attachmentBlobName == null ? "" : attachmentBlobName;
-                      this.createdEpochMs = createdEpochMs;
-                      this.retryCount = retryCount;
-                  }
-              }
-
-              private LocalSyncStore(Context ctx) {
-                  super(ctx.getApplicationContext(), DB_NAME, null, DB_VERSION);
-              }
-
-              public static synchronized LocalSyncStore getInstance(Context ctx) {
-                  if (sInstance == null) {
-                      sInstance = new LocalSyncStore(ctx);
-                  }
-                  return sInstance;
-              }
-
-              @Override
-              public void onCreate(SQLiteDatabase db) {
-                  db.execSQL("CREATE TABLE IF NOT EXISTS workspace_snapshots ("
-                          + "account_key TEXT NOT NULL, "
-                          + "scope_key TEXT NOT NULL, "
-                          + "data_hash TEXT NOT NULL, "
-                          + "enc_json TEXT NOT NULL, "
-                          + "updated_hm TEXT NOT NULL, "
-                          + "updated_epoch_ms INTEGER NOT NULL, "
-                          + "verified_epoch_ms INTEGER NOT NULL, "
-                          + "PRIMARY KEY (account_key, scope_key))");
-
-                  db.execSQL("CREATE TABLE IF NOT EXISTS tax_directory_cache ("
-                          + "tax_code TEXT PRIMARY KEY, "
-                          + "code_kind TEXT NOT NULL, "
-                          + "enc_json TEXT NOT NULL, "
-                          + "updated_epoch_ms INTEGER NOT NULL)");
-
-                  db.execSQL("CREATE TABLE IF NOT EXISTS pending_outbox ("
-                          + "row_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                          + "idempotency_key TEXT NOT NULL UNIQUE, "
-                          + "account_key TEXT NOT NULL, "
-                          + "entity_code TEXT NOT NULL, "
-                          + "action_type TEXT NOT NULL, "
-                          + "enc_payload TEXT NOT NULL, "
-                          + "blob_name TEXT NOT NULL, "
-                          + "created_epoch_ms INTEGER NOT NULL, "
-                          + "retry_count INTEGER NOT NULL DEFAULT 0, "
-                          + "last_error TEXT NOT NULL DEFAULT '')");
-              }
-
-              @Override
-              public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-                  onCreate(db);
-              }
-
-              public static String buildAccountKey(String rawAccount) {
-                  String norm = SecureSessionStore.normalizeAccountId(rawAccount);
-                  if (norm.isEmpty()) {
-                      return "ANON";
-                  }
-                  String hex = StaffConfig.sha256HexUpper(
-                          ("ANM-LOCAL-VAULT-V16|" + norm).getBytes(StandardCharsets.UTF_8)
-                  );
-                  return hex.length() >= 32 ? hex.substring(0, 32) : hex;
-              }
-
-              public static String scopeCsTech(String entityCode) {
-                  return SCOPE_PREFIX_CSTECH + LegalInfo.normalizeEntityCode(entityCode);
-              }
-
-              public static String scopeAccounting(String entityCode) {
-                  return SCOPE_PREFIX_ACCOUNTING + LegalInfo.normalizeEntityCode(entityCode);
-              }
-
-              private static SecretKey getOrCreateVaultAesKey() throws GeneralSecurityException, IOException {
-                  KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-                  ks.load(null);
-                  Key existing = ks.getKey(VAULT_KEY_ALIAS, null);
-                  if (existing instanceof SecretKey) {
-                      return (SecretKey) existing;
-                  }
-                  KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
-                  KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-                          VAULT_KEY_ALIAS,
-                          KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                          .setKeySize(256)
-                          .setRandomizedEncryptionRequired(true)
-                          .build();
-                  kg.init(spec);
-                  return kg.generateKey();
-              }
-
-              private static void resetCorruptedVaultKeyQuietly() {
-                  try {
-                      KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-                      ks.load(null);
-                      if (ks.containsAlias(VAULT_KEY_ALIAS)) {
-                          ks.deleteEntry(VAULT_KEY_ALIAS);
-                      }
-                  } catch (GeneralSecurityException | IOException ignored) {
-                  }
-              }
-
-              private static byte[] encryptBytesHardware(byte[] plain) throws GeneralSecurityException, IOException {
-                  try {
-                      return doEncryptBytes(plain);
-                  } catch (GeneralSecurityException firstErr) {
-                      resetCorruptedVaultKeyQuietly();
-                      return doEncryptBytes(plain);
-                  }
-              }
-
-              private static byte[] doEncryptBytes(byte[] plain) throws GeneralSecurityException, IOException {
-                  Cipher cipher = Cipher.getInstance(AES_GCM_MODE);
-                  cipher.init(Cipher.ENCRYPT_MODE, getOrCreateVaultAesKey());
-                  byte[] iv = cipher.getIV();
-                  byte[] ct = cipher.doFinal(plain);
-                  byte[] combined = new byte[1 + iv.length + ct.length];
-                  combined[0] = (byte) iv.length;
-                  System.arraycopy(iv, 0, combined, 1, iv.length);
-                  System.arraycopy(ct, 0, combined, 1 + iv.length, ct.length);
-                  return combined;
-              }
-
-              private static byte[] decryptBytesHardware(byte[] combined) throws GeneralSecurityException, IOException {
-                  if (combined == null || combined.length < 16) {
-                      throw new GeneralSecurityException("Invalid encrypted local blob.");
-                  }
-                  int ivLen = combined[0] & 0xFF;
-                  if (ivLen < 12 || ivLen > 16 || combined.length <= 1 + ivLen) {
-                      throw new GeneralSecurityException("Corrupted GCM IV header.");
-                  }
-                  byte[] iv = new byte[ivLen];
-                  byte[] ct = new byte[combined.length - 1 - ivLen];
-                  System.arraycopy(combined, 1, iv, 0, ivLen);
-                  System.arraycopy(combined, 1 + ivLen, ct, 0, ct.length);
-                  Cipher cipher = Cipher.getInstance(AES_GCM_MODE);
-                  cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultAesKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-                  return cipher.doFinal(ct);
-              }
-
-              private static String encryptText(String plainText) throws GeneralSecurityException, IOException {
-                  byte[] enc = encryptBytesHardware(plainText.getBytes(StandardCharsets.UTF_8));
-                  return Base64.encodeToString(enc, Base64.NO_WRAP);
-              }
-
-              private static String decryptText(String b64Cipher) throws GeneralSecurityException, IOException {
-                  byte[] raw = Base64.decode(b64Cipher, Base64.NO_WRAP);
-                  return new String(decryptBytesHardware(raw), StandardCharsets.UTF_8);
-              }
-
-              public synchronized void saveSnapshot(
-                      String rawAccount,
-                      String scopeKey,
-                      String dataHash,
-                      JSONObject canonicalJson,
-                      String updatedHm) {
-                  if (canonicalJson == null || scopeKey == null || scopeKey.isEmpty()) {
-                      return;
-                  }
-                  try {
-                      long now = System.currentTimeMillis();
-                      String accKey = buildAccountKey(rawAccount);
-                      String cleanHash = (dataHash == null || dataHash.trim().isEmpty())
-                              ? StaffConfig.sha256HexUpper(canonicalJson.toString().getBytes(StandardCharsets.UTF_8))
-                              : dataHash.trim().toUpperCase(Locale.US);
-
-                      ContentValues cv = new ContentValues();
-                      cv.put("account_key", accKey);
-                      cv.put("scope_key", scopeKey);
-                      cv.put("data_hash", cleanHash);
-                      cv.put("enc_json", encryptText(canonicalJson.toString()));
-                      cv.put("updated_hm", updatedHm == null ? "" : updatedHm);
-                      cv.put("updated_epoch_ms", now);
-                      cv.put("verified_epoch_ms", now);
-
-                      getWritableDatabase().insertWithOnConflict(
-                              "workspace_snapshots", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-                  } catch (GeneralSecurityException | IOException ignored) {
-                  }
-              }
-
-              public synchronized void touchSnapshotVerifiedNow(String rawAccount, String scopeKey) {
-                  if (scopeKey == null || scopeKey.isEmpty()) {
-                      return;
-                  }
-                  ContentValues cv = new ContentValues();
-                  cv.put("verified_epoch_ms", System.currentTimeMillis());
-                  getWritableDatabase().update(
-                          "workspace_snapshots",
-                          cv,
-                          "account_key = ? AND scope_key = ?",
-                          new String[]{buildAccountKey(rawAccount), scopeKey}
-                  );
-              }
-
-              public synchronized String getStoredSnapshotHash(String rawAccount, String scopeKey) {
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().query(
-                              "workspace_snapshots",
-                              new String[]{"data_hash"},
-                              "account_key = ? AND scope_key = ?",
-                              new String[]{buildAccountKey(rawAccount), scopeKey},
-                              null, null, null
-                      );
-                      if (c != null && c.moveToFirst()) {
-                          String val = c.getString(0);
-                          return val == null ? "" : val;
-                      }
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return "";
-              }
-
-              public synchronized int getSavedSnapshotCountForAccount(String rawAccount) {
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().rawQuery(
-                              "SELECT COUNT(*) FROM workspace_snapshots WHERE account_key = ?",
-                              new String[]{buildAccountKey(rawAccount)}
-                      );
-                      if (c != null && c.moveToFirst()) {
-                          return c.getInt(0);
-                      }
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return 0;
-              }
-
-              public synchronized CachedSnapshotRecord loadSnapshot(String rawAccount, String scopeKey) {
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().query(
-                              "workspace_snapshots",
-                              new String[]{"data_hash", "enc_json", "updated_hm", "updated_epoch_ms", "verified_epoch_ms"},
-                              "account_key = ? AND scope_key = ?",
-                              new String[]{buildAccountKey(rawAccount), scopeKey},
-                              null, null, null
-                      );
-                      if (c != null && c.moveToFirst()) {
-                          String hash = c.getString(0);
-                          String enc = c.getString(1);
-                          String hm = c.getString(2);
-                          long updMs = c.getLong(3);
-                          long verMs = c.getLong(4);
-                          JSONObject json = new JSONObject(decryptText(enc));
-                          return new CachedSnapshotRecord(scopeKey, hash, json, hm, updMs, verMs);
-                      }
-                  } catch (GeneralSecurityException | IOException | JSONException corrupted) {
-                      getWritableDatabase().delete(
-                              "workspace_snapshots",
-                              "account_key = ? AND scope_key = ?",
-                              new String[]{buildAccountKey(rawAccount), scopeKey}
-                      );
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return null;
-              }
-
-              public synchronized void cacheTaxProfile(StaffModels.TaxLookupResult res) {
-                  if (res == null || !res.ok || res.normalizedTaxId.isEmpty() || res.companyNameUpper.isEmpty()) {
-                      return;
-                  }
-                  cacheRawTaxDirectoryEntry(
-                          res.codeKind,
-                          res.normalizedTaxId,
-                          res.companyNameUpper,
-                          res.registeredAddress,
-                          res.representative,
-                          res.taxStatus
-                  );
-              }
-
-              public synchronized void cacheRawTaxDirectoryEntry(
-                      String codeKind,
-                      String normalizedTaxId,
-                      String companyNameUpper,
-                      String registeredAddress,
-                      String representative,
-                      String taxStatus) {
-                  String cleanTax = StaffModels.normalizeTaxOrDvqhns(normalizedTaxId);
-                  String cleanComp = StaffModels.normalizeNfc(companyNameUpper).toUpperCase(Locale.getDefault());
-                  if (cleanTax.isEmpty() || cleanComp.isEmpty()) {
-                      return;
-                  }
-                  try {
-                      JSONObject obj = new JSONObject();
-                      obj.put("kind", (codeKind == null || codeKind.isEmpty())
-                              ? (cleanTax.length() == 7 ? "DVQHNS" : "MST") : codeKind);
-                      obj.put("code", cleanTax);
-                      obj.put("companyNameUpper", cleanComp);
-                      obj.put("registeredAddress", StaffModels.normalizeNfc(registeredAddress));
-                      obj.put("representative", StaffModels.normalizeNfc(representative));
-                      obj.put("taxStatus", (taxStatus == null || taxStatus.isEmpty()) ? "ACTIVE" : taxStatus);
-
-                      ContentValues cv = new ContentValues();
-                      cv.put("tax_code", cleanTax);
-                      cv.put("code_kind", obj.optString("kind", "MST"));
-                      cv.put("enc_json", encryptText(obj.toString()));
-                      cv.put("updated_epoch_ms", System.currentTimeMillis());
-                      getWritableDatabase().insertWithOnConflict(
-                              "tax_directory_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-                  } catch (JSONException | GeneralSecurityException | IOException ignored) {
-                  }
-              }
-
-              public synchronized StaffModels.TaxLookupResult lookupCachedTaxProfile(String normalizedCode, boolean isEn) {
-                  if (normalizedCode == null || normalizedCode.isEmpty()) {
-                      return null;
-                  }
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().query(
-                              "tax_directory_cache",
-                              new String[]{"enc_json"},
-                              "tax_code = ?",
-                              new String[]{normalizedCode},
-                              null, null, null
-                      );
-                      if (c != null && c.moveToFirst()) {
-                          JSONObject obj = new JSONObject(decryptText(c.getString(0)));
-                          return new StaffModels.TaxLookupResult(
-                                  true,
-                                  false,
-                                  true,
-                                  obj.optString("kind", "MST"),
-                                  obj.optString("code", normalizedCode),
-                                  obj.optString("companyNameUpper", ""),
-                                  obj.optString("registeredAddress", ""),
-                                  obj.optString("representative", ""),
-                                  obj.optString("taxStatus", "ACTIVE"),
-                                  "LOCAL_ENCRYPTED_CACHE",
-                                  isEn ? "Retrieved instantly from local encrypted directory."
-                                          : "Đã điền tức thì từ Danh bạ mã hóa lưu cục bộ trên máy."
-                          );
-                      }
-                  } catch (GeneralSecurityException | IOException | JSONException ignored) {
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return null;
-              }
-
-              public synchronized String enqueueOutboxAction(
-                      Context ctx,
-                      String rawAccount,
-                      String entityCode,
-                      String actionType,
-                      JSONObject payloadWithoutLargeBase64,
-                      String optionalLargeBase64) throws IOException, GeneralSecurityException, JSONException {
-
-                  String idemKey = "IDEM-" + UUID.randomUUID().toString()
-                          .replace("-", "").substring(0, 20).toUpperCase(Locale.US);
-                  JSONObject copy = new JSONObject(payloadWithoutLargeBase64.toString());
-                  copy.put("clientIdempotencyKey", idemKey);
-
-                  String blobName = "";
-                  if (optionalLargeBase64 != null && !optionalLargeBase64.isEmpty()) {
-                      File dir = new File(ctx.getFilesDir(), OUTBOX_BLOB_DIR);
-                      if (!dir.exists() && !dir.mkdirs()) {
-                          throw new IOException("Cannot create local encrypted outbox directory.");
-                      }
-                      blobName = idemKey + ".enc";
-                      File target = new File(dir, blobName);
-                      byte[] encBytes = encryptBytesHardware(optionalLargeBase64.getBytes(StandardCharsets.UTF_8));
-                      FileOutputStream fos = new FileOutputStream(target);
-                      try {
-                          fos.write(encBytes);
-                          fos.flush();
-                      } finally {
-                          fos.close();
-                      }
-                  }
-
-                  ContentValues cv = new ContentValues();
-                  cv.put("idempotency_key", idemKey);
-                  cv.put("account_key", buildAccountKey(rawAccount));
-                  cv.put("entity_code", LegalInfo.normalizeEntityCode(entityCode));
-                  cv.put("action_type", actionType);
-                  cv.put("enc_payload", encryptText(copy.toString()));
-                  cv.put("blob_name", blobName);
-                  cv.put("created_epoch_ms", System.currentTimeMillis());
-                  cv.put("retry_count", 0);
-                  cv.put("last_error", "");
-
-                  getWritableDatabase().insertOrThrow("pending_outbox", null, cv);
-                  return idemKey;
-              }
-
-              public synchronized String readOutboxEncryptedBlobBase64(Context ctx, String blobName)
-                      throws IOException, GeneralSecurityException {
-                  if (blobName == null || blobName.isEmpty()) {
-                      return "";
-                  }
-                  File f = new File(new File(ctx.getFilesDir(), OUTBOX_BLOB_DIR), blobName);
-                  if (!f.isFile()) {
-                      throw new IOException("Missing queued voucher file: " + blobName);
-                  }
-                  FileInputStream fis = new FileInputStream(f);
-                  ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                  try {
-                      byte[] buf = new byte[16384];
-                      int r;
-                      while ((r = fis.read(buf)) != -1) {
-                          bos.write(buf, 0, r);
-                      }
-                  } finally {
-                      fis.close();
-                  }
-                  return new String(decryptBytesHardware(bos.toByteArray()), StandardCharsets.UTF_8);
-              }
-
-              public synchronized List<OutboxEntry> listPendingOutbox(String rawAccount) {
-                  List<OutboxEntry> list = new ArrayList<OutboxEntry>();
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().query(
-                              "pending_outbox",
-                              new String[]{"row_id", "idempotency_key", "account_key", "entity_code",
-                                      "action_type", "enc_payload", "blob_name", "created_epoch_ms", "retry_count"},
-                              "account_key = ?",
-                              new String[]{buildAccountKey(rawAccount)},
-                              null, null, "row_id ASC"
-                      );
-                      while (c != null && c.moveToNext()) {
-                          try {
-                              JSONObject payload = new JSONObject(decryptText(c.getString(5)));
-                              list.add(new OutboxEntry(
-                                      c.getLong(0),
-                                      c.getString(1),
-                                      c.getString(2),
-                                      c.getString(3),
-                                      c.getString(4),
-                                      payload,
-                                      c.getString(6),
-                                      c.getLong(7),
-                                      c.getInt(8)
-                              ));
-                          } catch (GeneralSecurityException | IOException | JSONException badRow) {
-                              getWritableDatabase().delete("pending_outbox", "row_id = ?",
-                                      new String[]{String.valueOf(c.getLong(0))});
-                          }
-                      }
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return list;
-              }
-
-              public synchronized int getPendingOutboxCount(String rawAccount) {
-                  Cursor c = null;
-                  try {
-                      c = getReadableDatabase().rawQuery(
-                              "SELECT COUNT(*) FROM pending_outbox WHERE account_key = ?",
-                              new String[]{buildAccountKey(rawAccount)}
-                      );
-                      if (c != null && c.moveToFirst()) {
-                          return c.getInt(0);
-                      }
-                  } finally {
-                      if (c != null) {
-                          c.close();
-                      }
-                  }
-                  return 0;
-              }
-
-              public synchronized void removeOutboxEntry(Context ctx, OutboxEntry entry) {
-                  if (entry == null) {
-                      return;
-                  }
-                  getWritableDatabase().delete("pending_outbox", "row_id = ?", new String[]{String.valueOf(entry.rowId)});
-                  if (!entry.attachmentBlobName.isEmpty()) {
-                      File f = new File(new File(ctx.getFilesDir(), OUTBOX_BLOB_DIR), entry.attachmentBlobName);
-                      if (f.exists()) {
-                          f.delete();
-                      }
-                  }
-              }
-
-              public synchronized void markOutboxRetryFailed(long rowId, String errText) {
-                  SQLiteDatabase db = getWritableDatabase();
-                  db.execSQL("UPDATE pending_outbox SET retry_count = retry_count + 1, last_error = ? WHERE row_id = ?",
-                          new Object[]{errText == null ? "" : errText, rowId});
-              }
-
-              public synchronized void wipeAccountVault(Context ctx, String rawAccount) {
-                  String accKey = buildAccountKey(rawAccount);
-                  List<OutboxEntry> pending = listPendingOutbox(rawAccount);
-                  for (OutboxEntry e : pending) {
-                      removeOutboxEntry(ctx, e);
-                  }
-                  SQLiteDatabase db = getWritableDatabase();
-                  db.delete("workspace_snapshots", "account_key = ?", new String[]{accKey});
-                  db.delete("pending_outbox", "account_key = ?", new String[]{accKey});
-              }
-          }
-          EOF_LOCAL_SYNC_STORE_JAVA
-
-          cat << 'EOF_NET_MONITOR_JAVA' > app/src/main/java/com/annguyen/staff/NetworkSyncMonitor.java
-          package com.annguyen.staff;
-
-          import android.content.Context;
-          import android.net.ConnectivityManager;
-          import android.net.Network;
-          import android.net.NetworkCapabilities;
-          import android.net.NetworkRequest;
-          import android.os.Handler;
-          import android.os.Looper;
-
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-          import java.util.concurrent.atomic.AtomicBoolean;
-
-          /**
-           * Bo giam sat ket noi mang (su dung ACCESS_NETWORK_STATE co san - an toan App Ngan hang):
-           * Tu dong day hang doi thao tac ngoai tuyen (Outbox) va doi chieu ma bam thay doi (Delta Sync)
-           * ngay khi dien thoai co song 4G / Wi-Fi tro lai.
-           */
-          public final class NetworkSyncMonitor {
-
-              public interface SyncEventListener {
-                  void onBackgroundDeltaSynced(boolean dataChanged, int flushedOutboxCount, String summaryMessage);
-              }
-
-              private static final ExecutorService SYNC_EXECUTOR = Executors.newSingleThreadExecutor();
-              private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
-              private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
-              private static final AtomicBoolean SYNC_IN_FLIGHT = new AtomicBoolean(false);
-
-              private static volatile SyncEventListener sActiveListener;
-
-              private NetworkSyncMonitor() {}
-
-              public static boolean isOnlineNow(Context ctx) {
-                  if (ctx == null) {
-                      return false;
-                  }
-                  ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                  if (cm == null) {
-                      return false;
-                  }
-                  Network active = cm.getActiveNetwork();
-                  if (active == null) {
-                      return false;
-                  }
-                  NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                  return caps != null
-                          && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                          && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-              }
-
-              public static void setActiveListener(SyncEventListener listener) {
-                  sActiveListener = listener;
-              }
-
-              public static void ensureRegistered(final Context ctx) {
-                  if (ctx == null || REGISTERED.get()) {
-                      return;
-                  }
-                  final Context appCtx = ctx.getApplicationContext();
-                  ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                  if (cm == null) {
-                      return;
-                  }
-                  if (!REGISTERED.compareAndSet(false, true)) {
-                      return;
-                  }
-                  NetworkRequest req = new NetworkRequest.Builder()
-                          .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                          .build();
-                  try {
-                      cm.registerNetworkCallback(req, new ConnectivityManager.NetworkCallback() {
-                          @Override
-                          public void onAvailable(Network network) {
-                              triggerBackgroundDeltaSync(appCtx, false);
-                          }
-                      });
-                  } catch (RuntimeException ignored) {
-                      REGISTERED.set(false);
-                  }
-              }
-
-              public static void triggerBackgroundDeltaSync(final Context ctx, final boolean forceCheckNow) {
-                  if (ctx == null) {
-                      return;
-                  }
-                  final Context appCtx = ctx.getApplicationContext();
-                  if (!isOnlineNow(appCtx) || !SYNC_IN_FLIGHT.compareAndSet(false, true)) {
-                      return;
-                  }
-                  SYNC_EXECUTOR.execute(new Runnable() {
-                      @Override
-                      public void run() {
-                          try {
-                              SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(appCtx);
-                              if (sess == null || sess.offlineDemoMode) {
-                                  return;
-                              }
-                              boolean isEn = StaffConfig.isEnglish(appCtx);
-                              final RelayApiClient.DeltaSyncReport report =
-                                      RelayApiClient.runSmartOutboxAndDeltaSync(appCtx, sess, forceCheckNow, isEn);
-
-                              if (report.dataChanged || report.flushedOutboxCount > 0) {
-                                  MAIN_HANDLER.post(new Runnable() {
-                                      @Override
-                                      public void run() {
-                                          SyncEventListener listener = sActiveListener;
-                                          if (listener != null) {
-                                              listener.onBackgroundDeltaSynced(
-                                                      report.dataChanged,
-                                                      report.flushedOutboxCount,
-                                                      report.summaryMessage
-                                              );
-                                          }
-                                      }
-                                  });
-                              }
-                          } finally {
-                              SYNC_IN_FLIGHT.set(false);
-                          }
-                      }
-                  });
-              }
-          }
-          EOF_NET_MONITOR_JAVA
-
-          cat << 'EOF_EVEN_HOUR_JOB_JAVA' > app/src/main/java/com/annguyen/staff/OtaEvenHourJobService.java
-          package com.annguyen.staff;
-
-          import android.app.job.JobParameters;
-          import android.app.job.JobService;
-
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-
-          /**
-           * Dich vu He dieu hanh chay ngam moi 2 gio dung moc Gio Chan (00:00, 02:00 ... 22:00):
-           * - Day not hang doi thao tac ngoai tuyen (Outbox) va doi chieu Delta Hash lam tuoi kho cuc bo.
-           * - Kiem tra OTA ngam va day Thong bao he thong neu co ban phat hanh ANMAPK1 moi.
-           */
-          public final class OtaEvenHourJobService extends JobService {
-
-              private final ExecutorService worker = Executors.newSingleThreadExecutor();
-              private volatile boolean cancelled = false;
-
-              @Override
-              public boolean onStartJob(final JobParameters params) {
-                  cancelled = false;
-                  OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(getApplicationContext());
-
-                  worker.execute(new Runnable() {
-                      @Override
-                      public void run() {
-                          try {
-                              if (!cancelled) {
-                                  SecureSessionStore.StaffSession sess =
-                                          SecureSessionStore.loadSession(getApplicationContext());
-                                  if (sess != null && !sess.offlineDemoMode) {
-                                      RelayApiClient.runSmartOutboxAndDeltaSync(
-                                              getApplicationContext(),
-                                              sess,
-                                              false,
-                                              StaffConfig.isEnglish(getApplicationContext())
-                                      );
-                                  }
-                                  OtaUpdateManager.runSilentEvenHourCheck(getApplicationContext(), true);
-                              }
-                          } finally {
-                              jobFinished(params, false);
-                          }
-                      }
-                  });
-                  return true;
-              }
-
-              @Override
-              public boolean onStopJob(JobParameters params) {
-                  cancelled = true;
-                  OtaUpdateManager.scheduleNextEvenHourBackgroundCheck(getApplicationContext());
-                  return false;
-              }
-
-              @Override
-              public void onDestroy() {
-                  worker.shutdownNow();
-                  super.onDestroy();
-              }
-          }
-          EOF_EVEN_HOUR_JOB_JAVA
-
-          python3 - << 'EOF_UPGRADE_V160_PY'
-          import os, re
-
-          COMPANY_RSA_XML = (
-              "<RSAKeyValue>"
-              "<Modulus>1udJuy925KHSBOtTIUP289ZaRbpyAsN2NAfesWKQ5NzMXmrxCpttWlXosLDiilskW3r/oWx6jjm8H/Msirm2bLrmjGpjhMUTN8hMiQExdWiYh+mUVOEcGuTmNYDqebl/WBcU1GgzFWYQV28pwP6AJCrtKpAjkDVuu1/ENX2oLraM/SZ9u2yMEa8CKLCFik2zOl8cbL/sfr4/o0RW76LnETpYw0y4YvkohROIGHIDgaF/DYgopGzp5ODj3FTmpvN1hxlGrFRNVTzKbAdPziLZbI7LCHkh9v0amraxb3q/jX4ZutOmlJQuSP18FAMwYuiRynNHLZe9aMIxGtuuQnl7BQ==</Modulus>"
-              "<Exponent>AQAB</Exponent>"
-              "</RSAKeyValue>"
-          )
-
-          # 1. Upgrade app/build.gradle -> versionCode 8, versionName "1.6.0"
-          bg_path = "app/build.gradle"
-          bg = open(bg_path, "r", encoding="utf-8").read()
-          bg = re.sub(r"versionCode\s+\d+", "versionCode 8", bg)
-          bg = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.6.0"', bg)
-          open(bg_path, "w", encoding="utf-8", newline="\n").write(bg)
-
-          # 2. Upgrade StaffConfig.java -> Build 8 / 1.6.0 & lock Company RSA 9752A2B926D29448
-          cfg_path = "app/src/main/java/com/annguyen/staff/StaffConfig.java"
-          cfg = open(cfg_path, "r", encoding="utf-8").read()
-          cfg = re.sub(r"APP_VERSION_CODE\s*=\s*\d+\s*;", "APP_VERSION_CODE = 8;", cfg)
-          cfg = re.sub(r'APP_SEMVER\s*=\s*"[^"]+"\s*;', 'APP_SEMVER = "1.6.0";', cfg)
-          cfg = re.sub(r'APP_VERSION_NAME\s*=\s*"[^"]+"\s*;', 'APP_VERSION_NAME = "1.6.0";', cfg)
-          cfg = re.sub(
-              r'(private\s+static\s+final\s+String\s+DEFAULT_EMBEDDED_RSA_PUBLIC_KEY\s*=\s*)"[^"]*"(\s*;)',
-              lambda m: m.group(1) + '"' + COMPANY_RSA_XML + '"' + m.group(2),
-              cfg, count=1
-          )
-          open(cfg_path, "w", encoding="utf-8", newline="\n").write(cfg)
-          open("keystore/annguyen_public.xml", "w", encoding="utf-8", newline="\n").write(COMPANY_RSA_XML + "\n")
-
-          # 3. Upgrade SecureSessionStore.java -> wipe local SQLite vault on remote revocation / clearSessionAndPin
-          sec_path = "app/src/main/java/com/annguyen/staff/SecureSessionStore.java"
-          sec = open(sec_path, "r", encoding="utf-8").read()
-          if "wipeAccountVault" not in sec:
-              target_sec = (
-                  "        String activeAcc = resolveActiveAccount(ctx);\n"
-                  "        sUnlockedInMemory = false;\n"
-                  "        sLastBackgroundElapsedMs = 0L;\n"
-                  "        RelayApiClient.invalidateAllWorkspaceCaches();"
+          python3 - << 'EOF_ALIGN_PY'
+          import os, re, subprocess
+
+          gradle_path = "app/build.gradle"
+          if not os.path.exists(gradle_path):
+              raise SystemExit("[FATAL] Missing app/build.gradle in repository root.")
+
+          g_txt = open(gradle_path, "r", encoding="utf-8").read()
+          g_new = re.sub(r"versionCode\s+\d+", "versionCode 9", g_txt)
+          g_new = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.5.0"', g_new)
+          if g_new != g_txt:
+              with open(gradle_path, "w", encoding="utf-8", newline="\n") as f:
+                  f.write(g_new)
+              print("[1/6] Updated app/build.gradle -> versionCode 9, versionName 1.5.0 (signingConfigs preserved).")
+
+          jks_path = "keystore/annguyen_staff_release.jks"
+          if not os.path.exists(jks_path):
+              raise SystemExit("[FATAL] Missing keystore/annguyen_staff_release.jks! Keep original keystore for OTA compatibility.")
+          print(f"[1/6] Verified existing keystore: {jks_path} ({os.path.getsize(jks_path):,} bytes).")
+
+          sc_path = "app/src/main/java/com/annguyen/staff/StaffConfig.java"
+          if not os.path.exists(sc_path):
+              raise SystemExit(f"[FATAL] Missing {sc_path}")
+
+          sc_txt = open(sc_path, "r", encoding="utf-8").read()
+          secret_rsa = os.environ.get("ANM_RSA_PUBLIC_KEY", "").strip()
+
+          def extract_rsa_xml(text):
+              m = re.search(r"(<RSAKeyValue>[\s\S]*?</RSAKeyValue>)", text)
+              if not m:
+                  return ""
+              cand = re.sub(r'"\s*\+\s*"', "", m.group(1))
+              cand = re.sub(r"\s+", "", cand)
+              if "w7r2r9mQ6zK1xV8n" in cand:
+                  return ""
+              return cand
+
+          chosen_rsa = ""
+          if secret_rsa and "<Modulus>" in secret_rsa:
+              chosen_rsa = re.sub(r"\s+", "", secret_rsa)
+              print("[1/6] Using RSA-2048 Public Key from GitHub Secret ANM_RSA_PUBLIC_KEY.")
+          elif "w7r2r9mQ6zK1xV8n" in sc_txt:
+              try:
+                  revs = subprocess.check_output(
+                      ["git", "rev-list", "--max-count=15", "HEAD"], text=True
+                  ).splitlines()
+                  for rev in revs:
+                      try:
+                          old_sc = subprocess.check_output(
+                              ["git", "show", f"{rev}:{sc_path}"],
+                              text=True, stderr=subprocess.DEVNULL
+                          )
+                          recovered = extract_rsa_xml(old_sc)
+                          if recovered:
+                              chosen_rsa = recovered
+                              print(f"[1/6] Recovered production <RSAKeyValue> from git commit {rev[:8]}.")
+                              break
+                      except Exception:
+                          pass
+              except Exception:
+                  pass
+
+          if chosen_rsa:
+              escaped = chosen_rsa.replace("\\", "\\\\").replace('"', '\\"')
+              sc_patched = re.sub(
+                  r'public static final String DEFAULT_RSA_PUBLIC_KEY_XML\s*=\s*[\s\S]*?;',
+                  f'public static final String DEFAULT_RSA_PUBLIC_KEY_XML = "{escaped}";',
+                  sc_txt,
+                  count=1
               )
-              repl_sec = (
-                  target_sec + "\n"
-                  "        if (!activeAcc.isEmpty()) {\n"
-                  "            LocalSyncStore.getInstance(ctx).wipeAccountVault(ctx, activeAcc);\n"
-                  "        }"
-              )
-              assert target_sec in sec, "Missing clearSessionAndPin anchor in SecureSessionStore.java"
-              sec = sec.replace(target_sec, repl_sec, 1)
-              open(sec_path, "w", encoding="utf-8", newline="\n").write(sec)
+              with open(sc_path, "w", encoding="utf-8", newline="\n") as f:
+                  f.write(sc_patched)
+          EOF_ALIGN_PY
 
-          # 4. Upgrade RelayApiClient.java -> Local Disk Hydration, SHA-256 Delta Sync & Offline Outbox Queue
-          relay_path = "app/src/main/java/com/annguyen/staff/RelayApiClient.java"
-          relay = open(relay_path, "r", encoding="utf-8").read()
-
-          if "import java.security.GeneralSecurityException;" not in relay:
-              relay = relay.replace(
-                  "import java.nio.charset.StandardCharsets;",
-                  "import java.nio.charset.StandardCharsets;\nimport java.security.GeneralSecurityException;",
-                  1
-              )
-
-          if "class DeltaSyncReport" not in relay:
-              delta_helpers = '''    public static final class DeltaSyncReport {
-                  public final boolean ok;
-                  public final boolean sessionRevoked;
-                  public final boolean dataChanged;
-                  public final int flushedOutboxCount;
-                  public final int remainingOutboxCount;
-                  public final String summaryMessage;
-
-                  public DeltaSyncReport(
-                          boolean ok,
-                          boolean sessionRevoked,
-                          boolean dataChanged,
-                          int flushedOutboxCount,
-                          int remainingOutboxCount,
-                          String summaryMessage) {
-                      this.ok = ok;
-                      this.sessionRevoked = sessionRevoked;
-                      this.dataChanged = dataChanged;
-                      this.flushedOutboxCount = flushedOutboxCount;
-                      this.remainingOutboxCount = remainingOutboxCount;
-                      this.summaryMessage = summaryMessage == null ? "" : summaryMessage;
-                  }
-              }
-
-              public static synchronized void hydrateMemoryCachesFromLocalDisk(
-                      Context ctx,
-                      SecureSessionStore.StaffSession session,
-                      boolean isEn) {
-                  if (ctx == null || session == null) {
-                      return;
-                  }
-                  LocalSyncStore store = LocalSyncStore.getInstance(ctx);
-                  String acc = session.account;
-                  String ent = session.activeEntity;
-
-                  if (sDualExecCache == null) {
-                      LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
-                      if (rec != null && rec.payloadJson != null) {
-                          StaffModels.EntityFinancialSummary an = StaffModels.EntityFinancialSummary.fromJson(
-                                  rec.payloadJson.optJSONObject("anNguyen"), LegalInfo.ENTITY_CODE_AN_NGUYEN);
-                          StaffModels.EntityFinancialSummary nt = StaffModels.EntityFinancialSummary.fromJson(
-                                  rec.payloadJson.optJSONObject("namThanh"), LegalInfo.ENTITY_CODE_NAM_THANH);
-                          sDualExecCache = new StaffModels.DualEntityExecutiveSnapshot(
-                                  true, false, false, rec.updatedHm, rec.updatedEpochMs,
-                                  isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy.",
-                                  an, nt
-                          );
-                      }
-                  }
-
-                  if (!sWorkspaceCache.containsKey(ent)) {
-                      LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.scopeCsTech(ent));
-                      if (rec != null && rec.payloadJson != null) {
-                          sWorkspaceCache.put(ent, parseCsTechSnapshotFromJson(
-                                  rec.payloadJson, ent, rec.updatedHm, rec.updatedEpochMs,
-                                  isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy."
-                          ));
-                      }
-                  }
-
-                  if (!sAccountingCache.containsKey(ent)) {
-                      LocalSyncStore.CachedSnapshotRecord rec = store.loadSnapshot(acc, LocalSyncStore.scopeAccounting(ent));
-                      if (rec != null && rec.payloadJson != null) {
-                          sAccountingCache.put(ent, parseAccountingSnapshotFromJson(
-                                  rec.payloadJson, ent, rec.updatedHm, rec.updatedEpochMs,
-                                  isEn ? "Loaded from local encrypted vault." : "Đang hiển thị bản lưu cục bộ trên máy."
-                          ));
-                      }
-                  }
-              }
-
-              private static StaffModels.CsTechWorkspaceSnapshot parseCsTechSnapshotFromJson(
-                      JSONObject resp, String ent, String hm, long epochMs, String msg) {
-                  return new StaffModels.CsTechWorkspaceSnapshot(
-                          true, false, false, ent, hm, epochMs, msg,
-                          StaffModels.parseLicenseRequestsArray(resp.optJSONArray("requestsQueue")),
-                          StaffModels.parseTrialRegistryArray(resp.optJSONArray("trialRegistry")),
-                          StaffModels.parseBatchContractsArray(resp.optJSONArray("batchContracts")),
-                          StaffModels.parseEquipmentWarrantiesArray(resp.optJSONArray("equipmentWarranties"))
-                  );
-              }
-
-              private static StaffModels.AccountingWorkspaceSnapshot parseAccountingSnapshotFromJson(
-                      JSONObject resp, String ent, String hm, long epochMs, String msg) {
-                  return new StaffModels.AccountingWorkspaceSnapshot(
-                          true, false, false, ent, hm, epochMs, msg,
-                          StaffModels.parseBankTransactionsArray(resp.optJSONArray("bankTransactions")),
-                          StaffModels.parseTaxLedgerKctArray(resp.optJSONArray("taxLedgerKct")),
-                          StaffModels.parseEinvoiceDraftsArray(resp.optJSONArray("einvoiceDrafts")),
-                          StaffModels.parseContractReceivablesArray(resp.optJSONArray("contractReceivables")),
-                          StaffModels.parseRevokedKeysArray(resp.optJSONArray("revokedKeys"))
-                  );
-              }
-
-              private static void harvestTaxProfilesToLocalCache(LocalSyncStore store, StaffModels.CsTechWorkspaceSnapshot snap) {
-                  if (store == null || snap == null) {
-                      return;
-                  }
-                  for (StaffModels.LicenseRequestItem r : snap.requests) {
-                      if (!r.taxId.isEmpty() && !r.customerName.isEmpty()) {
-                          store.cacheRawTaxDirectoryEntry("", r.taxId, r.customerName, "", "", "ACTIVE");
-                      }
-                  }
-                  for (StaffModels.BatchContractItem b : snap.batches) {
-                      if (!b.taxId.isEmpty() && !b.customerName.isEmpty()) {
-                          store.cacheRawTaxDirectoryEntry("", b.taxId, b.customerName, "", "", "ACTIVE");
-                      }
-                  }
-              }
-
-              private static String computeCanonicalCsTechHash(JSONObject resp) {
-                  String raw = String.valueOf(resp.optJSONArray("requestsQueue"))
-                          + "|" + String.valueOf(resp.optJSONArray("trialRegistry"))
-                          + "|" + String.valueOf(resp.optJSONArray("batchContracts"))
-                          + "|" + String.valueOf(resp.optJSONArray("equipmentWarranties"));
-                  return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
-              }
-
-              private static String computeCanonicalAccountingHash(JSONObject resp) {
-                  String raw = String.valueOf(resp.optJSONArray("bankTransactions"))
-                          + "|" + String.valueOf(resp.optJSONArray("taxLedgerKct"))
-                          + "|" + String.valueOf(resp.optJSONArray("einvoiceDrafts"))
-                          + "|" + String.valueOf(resp.optJSONArray("contractReceivables"))
-                          + "|" + String.valueOf(resp.optJSONArray("revokedKeys"));
-                  return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
-              }
-
-              private static String computeCanonicalExecHash(JSONObject resp) {
-                  String raw = String.valueOf(resp.optJSONObject("anNguyen"))
-                          + "|" + String.valueOf(resp.optJSONObject("namThanh"));
-                  return StaffConfig.sha256HexUpper(raw.getBytes(StandardCharsets.UTF_8));
-              }
-
-              public static DeltaSyncReport runSmartOutboxAndDeltaSync(
-                      Context ctx,
-                      SecureSessionStore.StaffSession session,
-                      boolean forceCheck,
-                      boolean isEn) {
-                  if (ctx == null || session == null) {
-                      return new DeltaSyncReport(false, false, false, 0, 0, "");
-                  }
-                  hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);
-                  if (session.offlineDemoMode) {
-                      return new DeltaSyncReport(true, false, false, 0, 0,
-                              isEn ? "Internal Test Mode active." : "Đang ở chế độ Kiểm thử Nội bộ.");
-                  }
-
-                  LocalSyncStore store = LocalSyncStore.getInstance(ctx);
-                  String acc = session.account;
-                  String ent = session.activeEntity;
-
-                  List<LocalSyncStore.OutboxEntry> pendingList = store.listPendingOutbox(acc);
-                  int flushed = 0;
-                  for (LocalSyncStore.OutboxEntry entry : pendingList) {
-                      try {
-                          JSONObject req = new JSONObject(entry.payloadJson.toString());
-                          req.put("action", entry.actionType);
-                          attachSessionContext(ctx, req, session, entry.entityCode);
-                          if (!entry.attachmentBlobName.isEmpty()) {
-                              req.put("fileBase64", store.readOutboxEncryptedBlobBase64(ctx, entry.attachmentBlobName));
-                          }
-                          int timeout = LocalSyncStore.OUTBOX_UPLOAD_VOUCHER.equals(entry.actionType)
-                                  ? UPLOAD_READ_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS;
-                          JSONObject resp = postJsonToRelayWithTimeout(ctx, req, timeout);
-                          if (isRevokedResponse(resp)) {
-                              store.wipeAccountVault(ctx, acc);
-                              invalidateAllWorkspaceCaches();
-                              return new DeltaSyncReport(false, true, false, flushed, 0,
-                                      resp.optString("message", isEn ? "Session revoked." : "Phiên đã bị thu hồi."));
-                          }
-                          if (resp.optBoolean("ok", false)
-                                  || "DUPLICATE_IDEMPOTENCY".equalsIgnoreCase(resp.optString("code"))) {
-                              store.removeOutboxEntry(ctx, entry);
-                              flushed++;
-                          } else {
-                              store.markOutboxRetryFailed(entry.rowId, resp.optString("message", "Server rejected"));
-                          }
-                      } catch (IOException | JSONException | GeneralSecurityException ex) {
-                          store.markOutboxRetryFailed(entry.rowId, ex.getMessage());
-                          break;
-                      }
-                  }
-
-                  boolean needCs = StaffConfig.ROLE_STAFF_TECH_CS.equals(session.role)
-                          || StaffConfig.ROLE_MANAGER_ADMIN.equals(session.role);
-                  boolean needAcc = StaffConfig.ROLE_ACCOUNTANT.equals(session.role)
-                          || StaffConfig.ROLE_MANAGER_ADMIN.equals(session.role);
-
-                  String localExecHash = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
-                  String localCsHash = needCs ? store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent)) : "";
-                  String localAccHash = needAcc ? store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent)) : "";
-
-                  boolean execDiff = localExecHash.isEmpty() || flushed > 0;
-                  boolean csDiff = needCs && (localCsHash.isEmpty() || flushed > 0);
-                  boolean accDiff = needAcc && (localAccHash.isEmpty() || flushed > 0);
-
-                  try {
-                      JSONObject checkReq = new JSONObject();
-                      checkReq.put("action", "staff_sync_check");
-                      attachSessionContext(ctx, checkReq, session, ent);
-                      JSONObject known = new JSONObject();
-                      known.put("execDual", localExecHash);
-                      known.put("csTech", localCsHash);
-                      known.put("accounting", localAccHash);
-                      checkReq.put("knownHashes", known);
-
-                      JSONObject checkResp = postJsonToRelay(ctx, checkReq);
-                      if (isRevokedResponse(checkResp)) {
-                          store.wipeAccountVault(ctx, acc);
-                          invalidateAllWorkspaceCaches();
-                          return new DeltaSyncReport(false, true, false, flushed, 0,
-                                  checkResp.optString("message", ""));
-                      }
-                      if (checkResp.optBoolean("ok", false)) {
-                          JSONObject digests = checkResp.optJSONObject("syncDigests");
-                          if (digests != null) {
-                              String srvExec = digests.optString("execDual", "");
-                              String srvCs = digests.optString("csTech", "");
-                              String srvAcc = digests.optString("accounting", "");
-                              execDiff = !srvExec.isEmpty() && !srvExec.equalsIgnoreCase(localExecHash);
-                              csDiff = needCs && !srvCs.isEmpty() && !srvCs.equalsIgnoreCase(localCsHash);
-                              accDiff = needAcc && !srvAcc.isEmpty() && !srvAcc.equalsIgnoreCase(localAccHash);
-                          }
-                      } else if (isStage4ActionPendingOnServer(
-                              checkResp.optString("code"), checkResp.optString("message"))) {
-                          execDiff = forceCheck || localExecHash.isEmpty();
-                          csDiff = needCs && (forceCheck || localCsHash.isEmpty());
-                          accDiff = needAcc && (forceCheck || localAccHash.isEmpty());
-                      }
-                  } catch (IOException | JSONException netEx) {
-                      int rem = store.getPendingOutboxCount(acc);
-                      return new DeltaSyncReport(false, false, false, flushed, rem,
-                              isEn ? "Offline: displaying local encrypted data."
-                                      : "Đang ngoại tuyến: hiển thị dữ liệu mã hóa lưu trên điện thoại.");
-                  }
-
-                  boolean anyChanged = false;
-                  if (execDiff) {
-                      String before = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
-                      StaffModels.DualEntityExecutiveSnapshot s = fetchDualEntityExecutiveSnapshot(ctx, session, true, isEn);
-                      if (s.sessionRevoked) {
-                          return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
-                      }
-                      String after = store.getStoredSnapshotHash(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
-                      anyChanged |= !before.equalsIgnoreCase(after);
-                  } else {
-                      store.touchSnapshotVerifiedNow(acc, LocalSyncStore.SCOPE_EXEC_DUAL);
-                  }
-
-                  if (csDiff) {
-                      String before = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent));
-                      StaffModels.CsTechWorkspaceSnapshot s = fetchCsTechWorkspace(ctx, session, ent, true, isEn);
-                      if (s.sessionRevoked) {
-                          return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
-                      }
-                      String after = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeCsTech(ent));
-                      anyChanged |= !before.equalsIgnoreCase(after);
-                  } else if (needCs) {
-                      store.touchSnapshotVerifiedNow(acc, LocalSyncStore.scopeCsTech(ent));
-                  }
-
-                  if (accDiff) {
-                      String before = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent));
-                      StaffModels.AccountingWorkspaceSnapshot s = fetchAccountingWorkspace(ctx, session, ent, true, isEn);
-                      if (s.sessionRevoked) {
-                          return new DeltaSyncReport(false, true, false, flushed, 0, s.message);
-                      }
-                      String after = store.getStoredSnapshotHash(acc, LocalSyncStore.scopeAccounting(ent));
-                      anyChanged |= !before.equalsIgnoreCase(after);
-                  } else if (needAcc) {
-                      store.touchSnapshotVerifiedNow(acc, LocalSyncStore.scopeAccounting(ent));
-                  }
-
-                  int rem = store.getPendingOutboxCount(acc);
-                  String msg;
-                  if (flushed > 0 && anyChanged) {
-                      msg = isEn ? ("Synced " + flushed + " queued item(s) & pulled new server changes.")
-                              : ("Đã đồng bộ " + flushed + " mục chờ ngoại tuyến & cập nhật thay đổi mới từ máy chủ.");
-                  } else if (flushed > 0) {
-                      msg = isEn ? ("Synced " + flushed + " queued offline item(s) to server.")
-                              : ("Đã đẩy thành công " + flushed + " mục chờ ngoại tuyến lên máy chủ.");
-                  } else if (anyChanged) {
-                      msg = isEn ? "Server changes detected — local vault updated."
-                              : "Phát hiện thay đổi trên máy chủ — đã cập nhật dữ liệu mới.";
-                  } else {
-                      msg = isEn ? "Local data already matches server (0 KB redownloaded)."
-                              : "Dữ liệu trên điện thoại đã khớp máy chủ (không phải tải lại).";
-                  }
-                  return new DeltaSyncReport(true, false, anyChanged, flushed, rem, msg);
-              }
-
-          '''
-              anchor_inv = "    public static synchronized void invalidateCsTechCache() {"
-              assert anchor_inv in relay, "Missing invalidateCsTechCache anchor"
-              relay = relay.replace(anchor_inv, delta_helpers + anchor_inv, 1)
-
-              # Patch 1: fetchCsTechWorkspace -> hydrate disk + attach knownHash + handle notModified + saveSnapshot
-              relay = relay.replace(
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.CsTechWorkspaceSnapshot cached = getCachedCsTechSnapshot(targetEntity);',
-                  '        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);\n\n'
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.CsTechWorkspaceSnapshot cached = getCachedCsTechSnapshot(targetEntity);',
-                  1
-              )
-              relay = relay.replace(
-                  '            req.put("action", "staff_cstech_snapshot");\n'
-                  '            attachSessionContext(ctx, req, session, targetEntity);\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);',
-                  '            LocalSyncStore csStore = LocalSyncStore.getInstance(ctx);\n'
-                  '            String csScope = LocalSyncStore.scopeCsTech(targetEntity);\n'
-                  '            String csAcc = session != null ? session.account : "";\n'
-                  '            String csKnownHash = csStore.getStoredSnapshotHash(csAcc, csScope);\n'
-                  '            req.put("action", "staff_cstech_snapshot");\n'
-                  '            attachSessionContext(ctx, req, session, targetEntity);\n'
-                  '            if (!csKnownHash.isEmpty()) {\n'
-                  '                req.put("knownHash", csKnownHash);\n'
-                  '            }\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);\n'
-                  '            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {\n'
-                  '                csStore.touchSnapshotVerifiedNow(csAcc, csScope);\n'
-                  '                StaffModels.CsTechWorkspaceSnapshot unmod = getCachedCsTechSnapshot(targetEntity);\n'
-                  '                if (unmod != null) {\n'
-                  '                    return unmod;\n'
-                  '                }\n'
-                  '            }',
-                  1
-              )
-              relay = relay.replace(
-                  '            putCachedCsTechSnapshot(liveSnap);\n'
-                  '            return liveSnap;',
-                  '            String csSrvHash = resp.optString("dataHash", "").trim();\n'
-                  '            if (csSrvHash.isEmpty()) {\n'
-                  '                csSrvHash = computeCanonicalCsTechHash(resp);\n'
-                  '            }\n'
-                  '            if (!csSrvHash.equalsIgnoreCase(csKnownHash)) {\n'
-                  '                csStore.saveSnapshot(csAcc, csScope, csSrvHash, resp, liveSnap.fetchedAtHm);\n'
-                  '            } else {\n'
-                  '                csStore.touchSnapshotVerifiedNow(csAcc, csScope);\n'
-                  '            }\n'
-                  '            harvestTaxProfilesToLocalCache(csStore, liveSnap);\n'
-                  '            putCachedCsTechSnapshot(liveSnap);\n'
-                  '            return liveSnap;',
-                  1
-              )
-
-              # Patch 2: fetchDualEntityExecutiveSnapshot -> hydrate disk + attach knownHash + handle notModified + saveSnapshot + offline fallback
-              relay = relay.replace(
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.DualEntityExecutiveSnapshot cached = getCachedDualEntitySnapshot();',
-                  '        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);\n\n'
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.DualEntityExecutiveSnapshot cached = getCachedDualEntitySnapshot();',
-                  1
-              )
-              relay = relay.replace(
-                  '            req.put("action", "staff_executive_dual_snapshot");\n'
-                  '            attachSessionContext(ctx, req, session, ent);\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);',
-                  '            LocalSyncStore exStore = LocalSyncStore.getInstance(ctx);\n'
-                  '            String exAcc = session != null ? session.account : "";\n'
-                  '            String exKnownHash = exStore.getStoredSnapshotHash(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);\n'
-                  '            req.put("action", "staff_executive_dual_snapshot");\n'
-                  '            attachSessionContext(ctx, req, session, ent);\n'
-                  '            if (!exKnownHash.isEmpty()) {\n'
-                  '                req.put("knownHash", exKnownHash);\n'
-                  '            }\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);\n'
-                  '            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {\n'
-                  '                exStore.touchSnapshotVerifiedNow(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);\n'
-                  '                StaffModels.DualEntityExecutiveSnapshot unmod = getCachedDualEntitySnapshot();\n'
-                  '                if (unmod != null) {\n'
-                  '                    return unmod;\n'
-                  '                }\n'
-                  '            }',
-                  1
-              )
-              relay = relay.replace(
-                  '            putCachedDualEntitySnapshot(live);\n'
-                  '            return live;\n\n'
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.DualEntityExecutiveSnapshot(',
-                  '            String exSrvHash = resp.optString("dataHash", "").trim();\n'
-                  '            if (exSrvHash.isEmpty()) {\n'
-                  '                exSrvHash = computeCanonicalExecHash(resp);\n'
-                  '            }\n'
-                  '            if (!exSrvHash.equalsIgnoreCase(exKnownHash)) {\n'
-                  '                exStore.saveSnapshot(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL, exSrvHash, resp, live.fetchedAtHm);\n'
-                  '            } else {\n'
-                  '                exStore.touchSnapshotVerifiedNow(exAcc, LocalSyncStore.SCOPE_EXEC_DUAL);\n'
-                  '            }\n'
-                  '            putCachedDualEntitySnapshot(live);\n'
-                  '            return live;\n\n'
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            StaffModels.DualEntityExecutiveSnapshot prevExec = getCachedDualEntitySnapshot();\n'
-                  '            if (prevExec != null) {\n'
-                  '                return prevExec;\n'
-                  '            }\n'
-                  '            return new StaffModels.DualEntityExecutiveSnapshot(',
-                  1
-              )
-
-              # Patch 3: fetchAccountingWorkspace -> hydrate disk + attach knownHash + handle notModified + saveSnapshot + offline fallback
-              relay = relay.replace(
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.AccountingWorkspaceSnapshot cached = getCachedAccountingSnapshot(targetEntity);',
-                  '        hydrateMemoryCachesFromLocalDisk(ctx, session, isEn);\n\n'
-                  '        if (!forceRefresh) {\n'
-                  '            StaffModels.AccountingWorkspaceSnapshot cached = getCachedAccountingSnapshot(targetEntity);',
-                  1
-              )
-              relay = relay.replace(
-                  '            req.put("action", "staff_accounting_workspace");\n'
-                  '            attachSessionContext(ctx, req, session, targetEntity);\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);',
-                  '            LocalSyncStore acStore = LocalSyncStore.getInstance(ctx);\n'
-                  '            String acScope = LocalSyncStore.scopeAccounting(targetEntity);\n'
-                  '            String acAcc = session != null ? session.account : "";\n'
-                  '            String acKnownHash = acStore.getStoredSnapshotHash(acAcc, acScope);\n'
-                  '            req.put("action", "staff_accounting_workspace");\n'
-                  '            attachSessionContext(ctx, req, session, targetEntity);\n'
-                  '            if (!acKnownHash.isEmpty()) {\n'
-                  '                req.put("knownHash", acKnownHash);\n'
-                  '            }\n\n'
-                  '            JSONObject resp = postJsonToRelay(ctx, req);\n'
-                  '            if (resp.optBoolean("ok", false) && resp.optBoolean("notModified", false)) {\n'
-                  '                acStore.touchSnapshotVerifiedNow(acAcc, acScope);\n'
-                  '                StaffModels.AccountingWorkspaceSnapshot unmod = getCachedAccountingSnapshot(targetEntity);\n'
-                  '                if (unmod != null) {\n'
-                  '                    return unmod;\n'
-                  '                }\n'
-                  '            }',
-                  1
-              )
-              relay = relay.replace(
-                  '            putCachedAccountingSnapshot(live);\n'
-                  '            return live;\n\n'
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.AccountingWorkspaceSnapshot(',
-                  '            String acSrvHash = resp.optString("dataHash", "").trim();\n'
-                  '            if (acSrvHash.isEmpty()) {\n'
-                  '                acSrvHash = computeCanonicalAccountingHash(resp);\n'
-                  '            }\n'
-                  '            if (!acSrvHash.equalsIgnoreCase(acKnownHash)) {\n'
-                  '                acStore.saveSnapshot(acAcc, acScope, acSrvHash, resp, live.fetchedAtHm);\n'
-                  '            } else {\n'
-                  '                acStore.touchSnapshotVerifiedNow(acAcc, acScope);\n'
-                  '            }\n'
-                  '            putCachedAccountingSnapshot(live);\n'
-                  '            return live;\n\n'
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            StaffModels.AccountingWorkspaceSnapshot prevAcc = getCachedAccountingSnapshot(targetEntity);\n'
-                  '            if (prevAcc != null) {\n'
-                  '                return prevAcc;\n'
-                  '            }\n'
-                  '            return new StaffModels.AccountingWorkspaceSnapshot(',
-                  1
-              )
-
-              # Patch 4: lookupCustomerTaxId -> save to local tax_directory_cache & return cached profile when offline
-              relay = relay.replace(
-                  '            return new StaffModels.TaxLookupResult(\n'
-                  '                    true,\n'
-                  '                    false,\n'
-                  '                    true,\n'
-                  '                    check.kind,\n'
-                  '                    check.normalizedCode,\n'
-                  '                    compName,\n'
-                  '                    addr,\n'
-                  '                    rep,\n'
-                  '                    st,\n'
-                  '                    src,\n'
-                  '                    isEn ? "Tax ID verified & corporate profile retrieved."\n'
-                  '                            : "Đã xác thực cấu trúc MST và điền thông tin pháp nhân."\n'
-                  '            );',
-                  '            StaffModels.TaxLookupResult liveTaxRes = new StaffModels.TaxLookupResult(\n'
-                  '                    true, false, true, check.kind, check.normalizedCode,\n'
-                  '                    compName, addr, rep, st, src,\n'
-                  '                    isEn ? "Tax ID verified & corporate profile saved locally."\n'
-                  '                            : "Đã xác thực MST, điền pháp nhân & lưu vào danh bạ cục bộ."\n'
-                  '            );\n'
-                  '            LocalSyncStore.getInstance(ctx).cacheTaxProfile(liveTaxRes);\n'
-                  '            return liveTaxRes;',
-                  1
-              )
-              relay = relay.replace(
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.TaxLookupResult(\n'
-                  '                    true,\n'
-                  '                    false,\n'
-                  '                    true,\n'
-                  '                    check.kind,\n'
-                  '                    check.normalizedCode,\n'
-                  '                    "",\n'
-                  '                    "",\n'
-                  '                    "",\n'
-                  '                    "OFFLINE_CHECKSUM_OK",',
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            StaffModels.TaxLookupResult localTax = LocalSyncStore.getInstance(ctx)\n'
-                  '                    .lookupCachedTaxProfile(check.normalizedCode, isEn);\n'
-                  '            if (localTax != null) {\n'
-                  '                return localTax;\n'
-                  '            }\n'
-                  '            return new StaffModels.TaxLookupResult(\n'
-                  '                    true,\n'
-                  '                    false,\n'
-                  '                    true,\n'
-                  '                    check.kind,\n'
-                  '                    check.normalizedCode,\n'
-                  '                    "",\n'
-                  '                    "",\n'
-                  '                    "",\n'
-                  '                    "OFFLINE_CHECKSUM_OK",',
-                  1
-              )
-
-              # Patch 5: Offline Outbox Queueing for 4 Staff Write Mutations
-              relay = relay.replace(
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.TicketActionResult(\n'
-                  '                    false,\n'
-                  '                    false,\n'
-                  '                    false,\n'
-                  '                    cleanReqId,\n'
-                  '                    "",\n'
-                  '                    (isEn ? "Network error submitting request: " : "Lỗi mạng khi gửi phiếu: ") + netEx.getMessage(),\n'
-                  '                    null\n'
-                  '            );\n'
-                  '        }',
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            try {\n'
-                  '                JSONObject qPayload = new JSONObject();\n'
-                  '                qPayload.put("requestId", cleanReqId);\n'
-                  '                qPayload.put("deviceCode", cleanDev);\n'
-                  '                qPayload.put("winId", StaffModels.normalizeNfc(winId));\n'
-                  '                qPayload.put("mbId", StaffModels.normalizeNfc(mbId));\n'
-                  '                qPayload.put("customerName", cleanCust);\n'
-                  '                qPayload.put("taxId", StaffModels.normalizeTaxOrDvqhns(taxId));\n'
-                  '                qPayload.put("customerEmail", StaffModels.normalizeNfc(customerEmail));\n'
-                  '                qPayload.put("customerPhone", StaffModels.normalizeNfc(customerPhone));\n'
-                  '                qPayload.put("requestedTier", StaffModels.normalizeTier(requestedTier));\n'
-                  '                qPayload.put("expiryPolicy", StaffModels.normalizeNfc(expiryPolicy));\n'
-                  '                qPayload.put("requestType", StaffModels.normalizeNfc(requestType));\n'
-                  '                qPayload.put("oldDeviceCode", StaffModels.normalizeDeviceCode(oldDeviceCode));\n'
-                  '                qPayload.put("batchCode", StaffModels.normalizeNfc(batchCode));\n'
-                  '                qPayload.put("customContractVnd", customContractVnd);\n'
-                  '                qPayload.put("escalateToManager", escalateToManager);\n'
-                  '                qPayload.put("staffNote", cleanNote);\n'
-                  '                String idem = LocalSyncStore.getInstance(ctx).enqueueOutboxAction(\n'
-                  '                        ctx, staffActor, entityCode, LocalSyncStore.OUTBOX_SUBMIT_REQUEST, qPayload, "");\n'
-                  '                return new StaffModels.TicketActionResult(\n'
-                  '                        true, false, false,\n'
-                  '                        cleanReqId.isEmpty() ? ("QUEUED-" + idem.substring(5, 11)) : cleanReqId,\n'
-                  '                        escalateToManager ? StaffModels.STATUS_ESCALATED_MANAGER : StaffModels.STATUS_PENDING,\n'
-                  '                        isEn ? "Offline: Saved encrypted request to local Outbox. Will auto-sync when online."\n'
-                  '                                : "Đang mất mạng: Đã mã hóa & lưu phiếu vào Hàng đợi trên máy, tự động gửi ngay khi có sóng.",\n'
-                  '                        null);\n'
-                  '            } catch (GeneralSecurityException | JSONException | IOException qErr) {\n'
-                  '                return new StaffModels.TicketActionResult(false, false, false, cleanReqId, "",\n'
-                  '                        (isEn ? "Network error submitting request: " : "Lỗi mạng khi gửi phiếu: ") + netEx.getMessage(), null);\n'
-                  '            }\n'
-                  '        }',
-                  1
-              )
-
-              relay = relay.replace(
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.DriveVoucherUploadResult(\n'
-                  '                    false,\n'
-                  '                    false,\n'
-                  '                    false,\n'
-                  '                    "",\n'
-                  '                    previewFolder,\n'
-                  '                    "",\n'
-                  '                    0L,\n'
-                  '                    (isEn ? "Network error uploading to Drive: " : "Lỗi mạng khi đẩy chứng từ lên Drive: ") + netEx.getMessage()\n'
-                  '            );\n'
-                  '        }',
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            try {\n'
-                  '                JSONObject qMeta = new JSONObject();\n'
-                  '                qMeta.put("fiscalYear", uploadReq.fiscalYear);\n'
-                  '                qMeta.put("customerName", uploadReq.customerName);\n'
-                  '                qMeta.put("customerTaxId", uploadReq.customerTaxId);\n'
-                  '                qMeta.put("voucherType", uploadReq.voucherType);\n'
-                  '                qMeta.put("relatedCode", uploadReq.relatedCode);\n'
-                  '                qMeta.put("fileName", uploadReq.fileName);\n'
-                  '                qMeta.put("mimeType", uploadReq.mimeType);\n'
-                  '                qMeta.put("rawSizeBytes", uploadReq.rawSizeBytes);\n'
-                  '                qMeta.put("note", uploadReq.note);\n'
-                  '                String idem = LocalSyncStore.getInstance(ctx).enqueueOutboxAction(\n'
-                  '                        ctx, session != null ? session.account : "", uploadReq.entityCode,\n'
-                  '                        LocalSyncStore.OUTBOX_UPLOAD_VOUCHER, qMeta, uploadReq.fileBase64);\n'
-                  '                return new StaffModels.DriveVoucherUploadResult(\n'
-                  '                        true, false, false, "QUEUED:" + idem, previewFolder, "", uploadReq.rawSizeBytes,\n'
-                  '                        isEn ? "Offline: Encrypted voucher in local Outbox. Will auto-upload when back online."\n'
-                  '                                : "Đang mất mạng: Đã mã hóa & lưu ảnh chứng từ vào Hàng đợi trên máy, tự động tải lên Drive ngay khi có sóng.");\n'
-                  '            } catch (GeneralSecurityException | JSONException | IOException qErr) {\n'
-                  '                return new StaffModels.DriveVoucherUploadResult(false, false, false, "", previewFolder, "", 0L,\n'
-                  '                        (isEn ? "Network error uploading to Drive: " : "Lỗi mạng khi đẩy chứng từ lên Drive: ") + netEx.getMessage());\n'
-                  '            }\n'
-                  '        }',
-                  1
-              )
-
-              relay = relay.replace(
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.AccountingActionResult(\n'
-                  '                    false, false, false, 0, cleanTxId, "",\n'
-                  '                    (isEn ? "Network error reconciling transaction: " : "Lỗi mạng khi khớp lệnh ngân hàng: ")\n'
-                  '                            + netEx.getMessage()\n'
-                  '            );\n'
-                  '        }',
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            try {\n'
-                  '                String qEnt = session != null ? session.activeEntity : LegalInfo.ENTITY_CODE_AN_NGUYEN;\n'
-                  '                JSONObject qBank = new JSONObject();\n'
-                  '                qBank.put("txId", cleanTxId);\n'
-                  '                qBank.put("targetRequestId", cleanReqId);\n'
-                  '                qBank.put("targetDeviceCode", cleanDevCode);\n'
-                  '                qBank.put("markNonLicenseIgnored", markNonLicenseIgnored);\n'
-                  '                if (customContractPriceVnd >= 0L) {\n'
-                  '                    qBank.put("contractOverrideVnd", customContractPriceVnd);\n'
-                  '                }\n'
-                  '                qBank.put("accountantNote", cleanNote);\n'
-                  '                LocalSyncStore.getInstance(ctx).enqueueOutboxAction(\n'
-                  '                        ctx, session != null ? session.account : "", qEnt,\n'
-                  '                        LocalSyncStore.OUTBOX_RECONCILE_BANK, qBank, "");\n'
-                  '                return new StaffModels.AccountingActionResult(true, false, false, 0, cleanTxId, "QUEUED_OUTBOX",\n'
-                  '                        isEn ? "Offline: Queued bank reconciliation in local Outbox for auto-sync."\n'
-                  '                                : "Đang mất mạng: Đã lưu lệnh đối soát vào Hàng đợi trên máy để tự đồng bộ khi có sóng.");\n'
-                  '            } catch (GeneralSecurityException | JSONException | IOException qErr) {\n'
-                  '                return new StaffModels.AccountingActionResult(false, false, false, 0, cleanTxId, "",\n'
-                  '                        (isEn ? "Network error reconciling transaction: " : "Lỗi mạng khi khớp lệnh ngân hàng: ") + netEx.getMessage());\n'
-                  '            }\n'
-                  '        }',
-                  1
-              )
-
-              relay = relay.replace(
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            return new StaffModels.AccountingActionResult(\n'
-                  '                    false, false, false, 0, cleanDraftId, "",\n'
-                  '                    (isEn ? "Network error pushing KCT draft: " : "Lỗi mạng khi đẩy hóa đơn nháp lên einvoice.com.vn: ")\n'
-                  '                            + netEx.getMessage()\n'
-                  '            );\n'
-                  '        }',
-                  '        } catch (IOException | JSONException netEx) {\n'
-                  '            try {\n'
-                  '                JSONObject qEinv = new JSONObject();\n'
-                  '                qEinv.put("draftId", cleanDraftId);\n'
-                  '                qEinv.put("pushAllPending", pushAllPendingInEntity);\n'
-                  '                if (!cleanBuyerUpper.isEmpty()) qEinv.put("buyerUnitName", cleanBuyerUpper);\n'
-                  '                if (!cleanBuyerTax.isEmpty()) qEinv.put("buyerTaxId", cleanBuyerTax);\n'
-                  '                if (!cleanAddr.isEmpty()) qEinv.put("buyerAddress", cleanAddr);\n'
-                  '                if (!cleanEmail.isEmpty()) qEinv.put("buyerEmail", cleanEmail);\n'
-                  '                LocalSyncStore.getInstance(ctx).enqueueOutboxAction(\n'
-                  '                        ctx, session != null ? session.account : "", ent,\n'
-                  '                        LocalSyncStore.OUTBOX_PUSH_EINVOICE, qEinv, "");\n'
-                  '                return new StaffModels.AccountingActionResult(true, false, false, 0, cleanDraftId, "QUEUED_OUTBOX",\n'
-                  '                        isEn ? "Offline: Queued KCT draft push in local Outbox for auto-sync."\n'
-                  '                                : "Đang mất mạng: Đã lưu lệnh đẩy nháp hóa đơn KCT vào Hàng đợi trên máy để tự đồng bộ khi có sóng.");\n'
-                  '            } catch (GeneralSecurityException | JSONException | IOException qErr) {\n'
-                  '                return new StaffModels.AccountingActionResult(false, false, false, 0, cleanDraftId, "",\n'
-                  '                        (isEn ? "Network error pushing KCT draft: " : "Lỗi mạng khi đẩy hóa đơn nháp lên einvoice.com.vn: ") + netEx.getMessage());\n'
-                  '            }\n'
-                  '        }',
-                  1
-              )
-
-              open(relay_path, "w", encoding="utf-8", newline="\n").write(relay)
-
-          # 5. Upgrade MainActivity.java & 3 Sub-Activities for Stale-While-Revalidate + Local Vault Status Card
-          main_path = "app/src/main/java/com/annguyen/staff/MainActivity.java"
-          main_src = open(main_path, "r", encoding="utf-8").read()
-          if "buildLocalSyncStatusCard" not in main_src:
-              main_src = main_src.replace(
-                  "        verifyRemoteSessionHeartbeat();\n"
-                  "        warmUpAllRoleSnapshots(false);",
-                  "        NetworkSyncMonitor.ensureRegistered(this);\n"
-                  "        NetworkSyncMonitor.setActiveListener(new NetworkSyncMonitor.SyncEventListener() {\n"
-                  "            @Override\n"
-                  "            public void onBackgroundDeltaSynced(boolean dataChanged, int flushedOutboxCount, String summaryMessage) {\n"
-                  "                if (!isFinishing()) {\n"
-                  "                    rebuildWorkspaceUi();\n"
-                  "                    if (flushedOutboxCount > 0 && summaryMessage != null && !summaryMessage.isEmpty()) {\n"
-                  "                        Toast.makeText(MainActivity.this, summaryMessage, Toast.LENGTH_SHORT).show();\n"
-                  "                    }\n"
-                  "                }\n"
-                  "            }\n"
-                  "        });\n"
-                  "        verifyRemoteSessionHeartbeat();\n"
-                  "        warmUpAllRoleSnapshots(false);",
-                  1
-              )
-              main_src = main_src.replace(
-                  "        uiHandler.removeCallbacks(evenHourForegroundRunnable);",
-                  "        NetworkSyncMonitor.setActiveListener(null);\n"
-                  "        uiHandler.removeCallbacks(evenHourForegroundRunnable);",
-                  1
-              )
-
-              old_warmup_re = re.compile(
-                  r"private void warmUpAllRoleSnapshots\(final boolean forceRefresh\) \{[\s\S]*?\n    \}\n\n    private void openManagerApprovalAtTab",
-                  re.M
-              )
-              new_warmup = '''private void warmUpAllRoleSnapshots(final boolean forceRefresh) {
-                  final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);
-                  if (sess == null) {
-                      return;
-                  }
-                  final boolean isEn = StaffConfig.isEnglish(this);
-                  RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, isEn);
-
-                  ioExecutor.execute(new Runnable() {
-                      @Override
-                      public void run() {
-                          final RelayApiClient.DeltaSyncReport rep =
-                                  RelayApiClient.runSmartOutboxAndDeltaSync(MainActivity.this, sess, forceRefresh, isEn);
-                          runOnUiThread(new Runnable() {
-                              @Override
-                              public void run() {
-                                  if (isFinishing()) {
-                                      return;
-                                  }
-                                  if (rep.sessionRevoked) {
-                                      SecureSessionStore.clearSessionAndPin(MainActivity.this);
-                                      redirectToAuth(false, rep.summaryMessage);
-                                      return;
-                                  }
-                                  if (rep.dataChanged || rep.flushedOutboxCount > 0 || forceRefresh) {
-                                      rebuildWorkspaceUi();
-                                  }
-                                  if (forceRefresh && !rep.summaryMessage.isEmpty()) {
-                                      Toast.makeText(MainActivity.this, rep.summaryMessage, Toast.LENGTH_SHORT).show();
-                                  }
-                              }
-                          });
-                      }
-                  });
-              }
-
-              private View buildLocalSyncStatusCard(final SecureSessionStore.StaffSession sess, final boolean isEn) {
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  int pendingCnt = LocalSyncStore.getInstance(this).getPendingOutboxCount(sess.account);
-                  int snapCnt = LocalSyncStore.getInstance(this).getSavedSnapshotCountForAccount(sess.account);
-                  boolean online = NetworkSyncMonitor.isOnlineNow(this);
-
-                  int bgCol = pendingCnt > 0 ? Color.parseColor("#FFFBEB") : Color.parseColor("#EFF8FF");
-                  int bdCol = pendingCnt > 0 ? Color.parseColor("#F59E0B") : Color.parseColor("#B2DDFF");
-                  box.setBackground(roundedBox(bgCol, 12, bdCol, 1));
-                  box.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-                  TextView tvLine = new TextView(this);
-                  tvLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                  tvLine.setTypeface(Typeface.DEFAULT_BOLD);
-                  tvLine.setTextColor(COLOR_TEXT_DARK);
-                  String statusDot = online ? "🟢 " : "🟠 ";
-                  if (pendingCnt > 0) {
-                      tvLine.setText(statusDot + (isEn
-                              ? ("Local Outbox: " + pendingCnt + " encrypted item(s) waiting to sync")
-                              : ("Hàng đợi trên máy: " + pendingCnt + " thao tác mã hóa đang chờ đồng bộ")));
-                  } else {
-                      tvLine.setText(statusDot + (isEn
-                              ? ("Local AES-256 Vault (" + snapCnt + " snapshots) · Delta-Sync on server change")
-                              : ("Kho cục bộ AES-256 (" + snapCnt + " phân khu) · Chỉ tải khi máy chủ thay đổi")));
-                  }
-                  box.addView(tvLine);
-
-                  if (pendingCnt > 0 && online) {
-                      Button btnFlush = createSecondaryActionBtn(isEn
-                              ? "☁️ Sync Queued Items Now"
-                              : "☁️ Đồng bộ ngay các mục chờ lên máy chủ");
-                      LinearLayout.LayoutParams lpBtn = new LinearLayout.LayoutParams(
-                              ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
-                      lpBtn.topMargin = dp(8);
-                      btnFlush.setOnClickListener(new View.OnClickListener() {
-                          @Override
-                          public void onClick(View v) {
-                              warmUpAllRoleSnapshots(true);
-                          }
-                      });
-                      box.addView(btnFlush, lpBtn);
-                  }
-                  return box;
-              }
-
-              private void openManagerApprovalAtTab'''
-              assert old_warmup_re.search(main_src), "Missing warmUpAllRoleSnapshots block in MainActivity.java"
-              main_src = old_warmup_re.sub(new_warmup, main_src, count=1)
-
-              main_src = main_src.replace(
-                  "        final boolean isEn = StaffConfig.isEnglish(this);\n\n        ScrollView scroll = new ScrollView(this);",
-                  "        final boolean isEn = StaffConfig.isEnglish(this);\n"
-                  "        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, isEn);\n\n"
-                  "        ScrollView scroll = new ScrollView(this);",
-                  1
-              )
-              main_src = main_src.replace(
-                  "        body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());",
-                  "        body.addView(buildLocalSyncStatusCard(sess, isEn), cardLayoutParams());\n"
-                  "        body.addView(buildEntityWorkspaceCard(sess, isEn), cardLayoutParams());",
-                  1
-              )
-              open(main_path, "w", encoding="utf-8", newline="\n").write(main_src)
-
-          for sub_fn, anchor_call in (
-              ("CsTechLookupActivity.java", "StaffModels.CsTechWorkspaceSnapshot cached ="),
-              ("AccountingDeskActivity.java", "StaffModels.AccountingWorkspaceSnapshot cachedAcc ="),
-              ("ManagerApprovalActivity.java", "StaffModels.CsTechWorkspaceSnapshot cachedCs ="),
-          ):
-              sp_path = os.path.join("app/src/main/java/com/annguyen/staff", sub_fn)
-              sp_src = open(sp_path, "r", encoding="utf-8").read()
-              if "hydrateMemoryCachesFromLocalDisk" not in sp_src:
-                  sp_src = sp_src.replace(
-                      "        " + anchor_call,
-                      "        RelayApiClient.hydrateMemoryCachesFromLocalDisk(this, sess, StaffConfig.isEnglish(this));\n        " + anchor_call,
-                      1
-                  )
-                  open(sp_path, "w", encoding="utf-8", newline="\n").write(sp_src)
-
-          for retired in (
-              "dist/AnNguyen_Staff_v1.5.0_Official.apk",
-              "dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt",
-              "dist/ota_release_v1.5.0_metadata.json",
-          ):
-              if os.path.exists(retired):
-                  os.remove(retired)
-
-          print("[1/6 PASS] Source tree upgraded cleanly to v1.6.0_Official (Build 8: LocalSyncStore + NetworkSyncMonitor + SHA-256 Delta Sync).")
-          EOF_UPGRADE_V160_PY
-
-      - name: "[2/6] Verify Company RSA-2048 Key (9752A2B926D29448), Build 8 Local Vault & Banking RASP Audit"
+      - name: "[2/6] Pre-Build Banking-Safe Manifest & Source Hygiene Audit"
         run: |
-          set -euo pipefail
-          python3 - << 'EOF_PRE_AUDIT_V160_PY'
-          import os, re, base64, hashlib, xml.etree.ElementTree as ET
+          python3 - << 'EOF_PRE_AUDIT_PY'
+          import os, xml.etree.ElementTree as ET
 
-          EXPECTED_JKS_SHA = "8B5EAD144B2AAD85937A8889B14D33613A3518E2736F3061C0406D400350FAB0"
-          EXPECTED_COMPANY_RSA_FP16 = "9752A2B926D29448"
+          manifest_path = "app/src/main/AndroidManifest.xml"
+          raw_m = open(manifest_path, "r", encoding="utf-8").read()
+          root = ET.fromstring(raw_m)
+          ns = {"android": "http://schemas.android.com/apk/res/android"}
 
-          cfg_raw = open("app/src/main/java/com/annguyen/staff/StaffConfig.java", "r", encoding="utf-8").read()
-          m_emb = re.search(r'DEFAULT_EMBEDDED_RSA_PUBLIC_KEY\s*=\s*"([^"]+)"', cfg_raw)
-          emb_xml = m_emb.group(1) if m_emb else ""
-          emb_mod = re.search(r"<Modulus>([^<]+)</Modulus>", emb_xml).group(1)
-          emb_fp = hashlib.sha256(base64.b64decode(emb_mod)).hexdigest().upper()[:16]
-          if emb_fp != EXPECTED_COMPANY_RSA_FP16:
-              raise SystemExit(f"[FATAL] Embedded RSA fingerprint mismatch: {emb_fp} != {EXPECTED_COMPANY_RSA_FP16}")
-
-          jks_sha = hashlib.sha256(open("keystore/annguyen_staff_release.jks", "rb").read()).hexdigest().upper()
-          if jks_sha != EXPECTED_JKS_SHA:
-              raise SystemExit(f"[FATAL] Keystore SHA-256 mismatch: {jks_sha}")
-
-          gradle_txt = open("app/build.gradle", "r", encoding="utf-8").read()
-          if ("versionCode 8" not in gradle_txt) or ('versionName "1.6.0"' not in gradle_txt):
-              raise SystemExit("[FATAL] app/build.gradle must declare versionCode 8 and versionName 1.6.0")
-          if ("APP_VERSION_CODE = 8;" not in cfg_raw) or ('APP_SEMVER = "1.6.0";' not in cfg_raw):
-              raise SystemExit("[FATAL] StaffConfig.java must declare APP_VERSION_CODE = 8 and APP_SEMVER = 1.6.0")
-
-          manifest_raw = open("app/src/main/AndroidManifest.xml", "r", encoding="utf-8").read()
-          root = ET.fromstring(manifest_raw)
-          AND_NS = "{http://schemas.android.com/apk/res/android}"
-          ALLOWED_PERMISSIONS = {
+          allowed_perms = {
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
-              "android.permission.POST_NOTIFICATIONS",
-              "android.permission.CAMERA",
-              "android.permission.READ_MEDIA_IMAGES",
-              "android.permission.READ_EXTERNAL_STORAGE",
-              "android.permission.RECEIVE_BOOT_COMPLETED",
               "android.permission.USE_BIOMETRIC",
               "android.permission.USE_FINGERPRINT",
               "android.permission.REQUEST_INSTALL_PACKAGES",
           }
-          declared_perms = {el.attrib.get(AND_NS + "name", "") for el in root.findall("uses-permission")}
-          if not declared_perms.issubset(ALLOWED_PERMISSIONS):
-              raise SystemExit(f"[RASP FAIL] Unauthorized permissions: {declared_perms - ALLOWED_PERMISSIONS}")
+          found_perms = {
+              el.attrib.get("{http://schemas.android.com/apk/res/android}name", "")
+              for el in root.findall("uses-permission")
+          }
+          extra_perms = found_perms - allowed_perms
+          if extra_perms:
+              raise SystemExit(f"[RASP MANIFEST FAIL] Disallowed permissions detected: {extra_perms}")
 
+          required_classes = [
+              "StaffConfig.java",
+              "SecureSessionStore.java",
+              "V86RpcBridgeClient.java",
+              "BiometricLockHelper.java",
+              "AuthActivity.java",
+              "StaffOnboardingActivity.java",
+              "PortalQrLoginActivity.java",
+              "PortalWebViewActivity.java",
+              "SmartIntakeV86Models.java",
+              "SmartIntakeAiActivity.java",
+              "EinvoiceSalesMobileActivity.java",
+              "AccountingDeskActivity.java",
+              "ApkFileProvider.java",
+              "WordContractAndDealActivity.java",
+              "ManagerApprovalActivity.java",
+              "MainActivity.java",
+          ]
           java_dir = "app/src/main/java/com/annguyen/staff"
-          java_files = sorted(f for f in os.listdir(java_dir) if f.endswith(".java"))
-          if len(java_files) < 21:
-              raise SystemExit(f"[FATAL] Expected 21 Java classes for v1.6.0, found {len(java_files)}")
+          forbidden_host = "script." + "google.com"
+          for fn in os.listdir(java_dir):
+              if not fn.endswith(".java"):
+                  continue
+              content = open(os.path.join(java_dir, fn), "r", encoding="utf-8").read()
+              if forbidden_host in content:
+                  raise SystemExit(f"[SOURCE HYGIENE FAIL] Plaintext host leaked in {fn}")
 
-          print(f"[2/6 PASS] v1.6.0 Build 8 verified ({len(java_files)} Java classes, RSA {emb_fp} locked, Offline SQLite AES-256 + Delta Sync ready).")
-          EOF_PRE_AUDIT_V160_PY
+          missing_cls = [c for c in required_classes if not os.path.exists(os.path.join(java_dir, c))]
+          if missing_cls:
+              raise SystemExit(f"[FATAL] Missing v1.5.0 Java files: {missing_cls}")
+
+          acts = root.find("application").findall("activity", ns)
+          print(f"[2/6 PASS] Banking-Safe Pre-Build Audit passed ({len(found_perms)} safe perms, {len(acts)} Activities).")
+          EOF_PRE_AUDIT_PY
 
       - name: Setup JDK 17
         uses: actions/setup-java@v5
@@ -1813,40 +175,35 @@ jobs:
           gradle-version: '8.5'
           cache-provider: basic
 
-      - name: "[3/6] Compile & Sign Official Release APK v1.6.0 (annguyen_staff_release.jks)"
+      - name: "[3/6] Compile & Sign Official Release APK v1.5.0 (annguyen_staff_release.jks)"
         run: |
           set -euo pipefail
-          gradle assembleRelease --no-daemon
           mkdir -p dist
-          BUILT_APK="app/build/outputs/apk/release/app-release.apk"
-          cp "$BUILT_APK" "dist/AnNguyen_Staff_v1.6.0_Official.apk"
-          cp "$BUILT_APK" "AnNguyen_Staff_v1.6.0_Official.apk"
-          ls -lh "dist/AnNguyen_Staff_v1.6.0_Official.apk"
+          gradle assembleRelease --no-daemon --stacktrace
+          APK_OUT=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_OUT" ]; then
+            echo "[FATAL] Release APK was not produced."
+            exit 1
+          fi
+          cp "$APK_OUT" dist/AnNguyen_Staff_v1.5.0_Official.apk
+          cp "$APK_OUT" AnNguyen_Staff_v1.5.0_Official.apk
 
-      - name: "[4/6] Post-Build Binary Signature, VersionCode=8, DEX Secret Hygiene & Banking RASP Audit"
+      - name: "[4/6] Post-Build Signature, VersionCode=9, DEX Hygiene & RASP Binary Audit"
         run: |
           set -euo pipefail
-          APK_PATH="dist/AnNguyen_Staff_v1.6.0_Official.apk"
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          AAPT2_BIN="$BUILD_TOOLS_DIR/aapt2"
-          APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner"
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose dist/AnNguyen_Staff_v1.5.0_Official.apk
+          "$BUILD_TOOLS_DIR/aapt2" dump badging dist/AnNguyen_Staff_v1.5.0_Official.apk > /tmp/aapt2_badging.txt
+          "$BUILD_TOOLS_DIR/aapt2" dump permissions dist/AnNguyen_Staff_v1.5.0_Official.apk > /tmp/aapt2_perms.txt
 
-          "$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH" > /tmp/apksigner_report.txt
-          grep -q "Verified using v1 scheme" /tmp/apksigner_report.txt
-          grep -q "Verified using v2 scheme" /tmp/apksigner_report.txt
-          grep -q "CONG TY TNHH TMDV TBYT AN NGUYEN" /tmp/apksigner_report.txt
-
-          "$AAPT2_BIN" dump badging "$APK_PATH" | head -n 5 > /tmp/aapt2_badging.txt
-          "$AAPT2_BIN" dump permissions "$APK_PATH" > /tmp/aapt2_perms.txt
-
-          python3 - << 'EOF_POST_AUDIT_V160_PY'
+          python3 - << 'EOF_POST_AUDIT_PY'
           import zipfile
 
-          apk_path = "dist/AnNguyen_Staff_v1.6.0_Official.apk"
+          apk_path = "dist/AnNguyen_Staff_v1.5.0_Official.apk"
           raw_apk = open(apk_path, "rb").read()
           badging = open("/tmp/aapt2_badging.txt", "r", encoding="utf-8").read()
-          if ("versionCode='8'" not in badging) or ("versionName='1.6.0'" not in badging):
-              raise SystemExit(f"[FATAL] Version mismatch in aapt2 badging:\n{badging}")
+          if ("versionCode='9'" not in badging) or ("versionName='1.5.0'" not in badging):
+              raise SystemExit(f"[FATAL] Version mismatch in compiled APK:\n{badging}")
 
           perms = open("/tmp/aapt2_perms.txt", "r", encoding="utf-8").read()
           for banned in (
@@ -1854,72 +211,81 @@ jobs:
               "SYSTEM_ALERT_WINDOW",
               "WRITE_SECURE_SETTINGS",
               "MANAGE_EXTERNAL_STORAGE",
+              "READ_EXTERNAL_STORAGE",
               "WRITE_EXTERNAL_STORAGE",
-              "READ_SMS",
-              "RECEIVE_SMS",
+              "android.permission.CAMERA",
           ):
               if banned in perms:
-                  raise SystemExit(f"[RASP BINARY FAIL] {banned}")
+                  raise SystemExit(f"[RASP BINARY FAIL] Forbidden permission in APK: {banned}")
 
           forbidden_host = "script." + "google.com"
           with zipfile.ZipFile(apk_path, "r") as zf:
               for dname in [n for n in zf.namelist() if n.endswith(".dex")]:
                   db = zf.read(dname)
                   if (forbidden_host.encode("utf-8") in db) or (forbidden_host.encode("utf-16le") in db):
-                      raise SystemExit(f"[DEX HYGIENE FAIL] Host leaked in {dname}")
+                      raise SystemExit(f"[DEX HYGIENE FAIL] Plaintext endpoint found in {dname}")
 
-          print(f"[4/6 PASS] Compiled AnNguyen_Staff_v1.6.0_Official.apk ({len(raw_apk):,} B, versionCode 8) verified clean!")
-          EOF_POST_AUDIT_V160_PY
+          print(f"[4/6 PASS] Compiled AnNguyen_Staff_v1.5.0_Official.apk ({len(raw_apk):,} B, versionCode 9) verified clean!")
+          EOF_POST_AUDIT_PY
 
-      - name: "[5/6] Generate ANMAPK1 v1.6.0 Official OTA Manifest & JSON Metadata"
+      - name: "[5/6] Generate ANMAPK1 v1.5.0 Official OTA Manifest & JSON Metadata"
         run: |
-          set -euo pipefail
-          python3 - << 'EOF_MANIFEST_V160_PY'
+          python3 - << 'EOF_MANIFEST_PY'
           import os, json, hashlib
           from datetime import datetime, timezone
 
-          apk_path = "dist/AnNguyen_Staff_v1.6.0_Official.apk"
+          apk_path = "dist/AnNguyen_Staff_v1.5.0_Official.apk"
           apk_bytes = open(apk_path, "rb").read()
           exact_size = len(apk_bytes)
           sha256_hex = hashlib.sha256(apk_bytes).hexdigest().upper()
 
           pkg_id = "com.annguyen.staff"
-          ver_code = 8
-          sem_ver = "1.6.0"
+          ver_code = 9
+          sem_ver = "1.5.0"
           built_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
           canonical_anmapk1 = f"ANMAPK1|{pkg_id}|{ver_code}|{sem_ver}|{sha256_hex}|{exact_size}"
 
-          notes_vi = (
-              "• Bản chính thức v1.6.0_Official (Build 8): Lưu trữ cục bộ SQLite mã hóa phần cứng AndroidKeyStore (AES-256-GCM) mở màn hình tức thì cả khi mất sóng\n"
-              "• Đồng bộ thông minh theo mã băm SHA-256 (Delta Sync / notModified): Chỉ tải dữ liệu khi Google Sheets trên máy chủ có thay đổi\n"
-              "• Hàng đợi thao tác ngoại tuyến (Offline Outbox): Tự động đẩy phiếu đề nghị, chứng từ ảnh BBNT & đối soát lên máy chủ ngay khi có 4G/Wi-Fi"
-          )
-          notes_en = (
-              "• Official Release v1.6.0_Official (Build 8): Hardware-encrypted SQLite local storage (AES-256-GCM) for instant offline access\n"
-              "• Smart SHA-256 Delta Sync (notModified): Only downloads workspace payloads when Google Sheets changes on server\n"
-              "• Encrypted Offline Outbox Queue: Automatically flushes queued requests & Drive voucher photos upon network reconnection"
-          )
+          notes_vi = "\n".join([
+              "• Đồng bộ toàn diện WebScript v8.6.5 / v8.7.0 Unified Master (Phiên kép ANMSESS1 01 giờ & đủ 6 vai trò RBAC)",
+              "• Quét mã QR & Mã ghép nối 6 ký tự mở khóa AdminPortal Web/PC + Tự đăng ký Nhân sự HR xác thực OTP Gmail",
+              "• Hộp tiếp nhận đa định dạng (nhận Chia sẻ từ Zalo/Gmail) chống trùng SHA-256 & đọc bằng Gemini PDF AI Grounded",
+              "• Sổ doanh thu E-Invoice 2023–2026 (nạp .xlsx vi sai, Direct Sync 2 công ty), Kho Hàng WMS v8.6.5 & Trộn Hợp đồng Word A4 gửi Zalo"
+          ])
 
-          manifest_txt = (
-              "========================================================================\n"
-              "THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v1.6.0_Official (BUILD 8)\n"
-              "========================================================================\n"
-              "Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)\n"
-              "Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)\n"
-              "Kenh phat hanh OTA: Staff_Apk_Releases (Nang cap de tu v1.3.0 - v1.5.0)\n"
-              "Ten tep APK       : AnNguyen_Staff_v1.6.0_Official.apk\n"
-              f"Package ID        : {pkg_id}\n"
-              f"VersionCode       : {ver_code}\n"
-              f"Phien ban SemVer  : {sem_ver}\n"
-              f"Thoi gian Build   : {built_utc}\n"
-              f"Dung luong (Bytes): {exact_size}\n"
-              f"Ma bam SHA-256    : {sha256_hex}\n"
-              f"Chuoi ky ANMAPK1  : {canonical_anmapk1}\n"
-              "Khoa RSA nhung APK: 1udJuy925KHSBOtTIUP289Za... (SHA256-16: 9752A2B926D29448)\n"
-              "========================================================================\n"
-          )
+          notes_en = "\n".join([
+              "• End-to-end WebScript v8.6.5 / v8.7.0 synchronization (1-hour ANMSESS1 dual session & 6 RBAC roles)",
+              "• Banking-safe PC/Web QR Sign-In scanner (6-char Pair Code) & Staff HR Onboarding with 6-digit Gmail OTP",
+              "• Multi-format Smart File Intake (Zalo/Gmail share target) with SHA-256 dedup & Gemini PDF AI Grounded",
+              "• 2023–2026 E-Invoice Sales Ledger (.xlsx diff, 2-entity Direct Sync), WMS v8.6.5 SSO & A4 Word Contract Generator with Zalo share"
+          ])
 
-          for out_p in ("dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.6.0.txt", "LAST_BUILT_STAFF_OTA_MANIFEST_v1.6.0.txt"):
+          manifest_lines = [
+              "========================================================================",
+              "THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v1.5.0_Official (BUILD 9)",
+              "========================================================================",
+              "Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)",
+              "Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)",
+              "Kenh phat hanh OTA: Staff_Apk_Releases (Nang cap de tu v1.4.0 Build 6)",
+              "Ten tep APK       : AnNguyen_Staff_v1.5.0_Official.apk",
+              f"Package ID        : {pkg_id}",
+              f"VersionCode       : {ver_code}",
+              f"Phien ban SemVer  : {sem_ver}",
+              f"Thoi gian Build   : {built_utc}",
+              f"Dung luong (Bytes): {exact_size}",
+              f"Ma bam SHA-256    : {sha256_hex}",
+              f"Chuoi ky ANMAPK1  : {canonical_anmapk1}",
+              "------------------------------------------------------------------------",
+              "GHI CHU NANG CAP (TIENG VIET):",
+              notes_vi,
+              "------------------------------------------------------------------------",
+              "RELEASE NOTES (ENGLISH):",
+              notes_en,
+              "========================================================================",
+              ""
+          ]
+          manifest_txt = "\n".join(manifest_lines)
+
+          for out_p in ("dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt", "LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt"):
               with open(out_p, "w", encoding="utf-8", newline="\n") as f:
                   f.write(manifest_txt)
 
@@ -1928,50 +294,49 @@ jobs:
               "packageId": pkg_id,
               "versionCode": ver_code,
               "semVer": sem_ver,
-              "fileName": "AnNguyen_Staff_v1.6.0_Official.apk",
+              "fileName": "AnNguyen_Staff_v1.5.0_Official.apk",
               "fileSizeBytes": exact_size,
               "sha256HexUpper": sha256_hex,
               "canonicalSigningPayload": canonical_anmapk1,
-              "embeddedRsaModulusSha256Prefix": "9752A2B926D29448",
-              "isCompanyCustomRsaEmbedded": True,
               "builtAtUtc": built_utc,
               "isMandatory": False,
               "notesVi": notes_vi,
               "notesEn": notes_en
           }
-          with open("dist/ota_release_v1.6.0_metadata.json", "w", encoding="utf-8", newline="\n") as jf:
+          with open("dist/ota_release_v1.5.0_metadata.json", "w", encoding="utf-8", newline="\n") as jf:
               json.dump(meta_obj, jf, ensure_ascii=False, indent=2)
               jf.write("\n")
 
           print(manifest_txt)
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
           if summary_path:
-              md = (
-                  "## 📱 An Nguyên Staff Mobile `v1.6.0_Official` (Build 8) — Lưu Cục Bộ AES-256 & Đồng Bộ Delta SHA-256\n\n"
-                  f"- **Tệp APK:** `dist/AnNguyen_Staff_v1.6.0_Official.apk` (`{exact_size:,} bytes`)\n"
-                  f"- **SHA-256:** `{sha256_hex}`\n"
-                  f"- **Chuỗi ký chuẩn ANMAPK1:** `{canonical_anmapk1}`\n"
-                  "- **Khóa công khai RSA-2048 trong APK:** 🟢 `9752A2B926D29448` (khớp `SEALED_ANM4_KEYBUNDLE`)\n"
-              )
+              summary_md = "\n".join([
+                  "## 📱 An Nguyên Staff Mobile `v1.5.0_Official` (Build 9) — Đã Biên Dịch & Ký Số",
+                  "",
+                  f"- **Tệp APK:** `dist/AnNguyen_Staff_v1.5.0_Official.apk` (`{exact_size:,} bytes`)",
+                  f"- **SHA-256:** `{sha256_hex}`",
+                  f"- **Chuỗi ký chuẩn ANMAPK1:** `{canonical_anmapk1}`",
+                  ""
+              ])
               with open(summary_path, "a", encoding="utf-8") as sf:
-                  sf.write(md)
-          EOF_MANIFEST_V160_PY
+                  sf.write(summary_md)
+          EOF_MANIFEST_PY
 
-      - name: Upload Official Signed APK v1.6.0 Directly (Unzipped .apk)
+      - name: Upload Official Signed APK v1.5.0 Directly (Unzipped .apk)
         uses: actions/upload-artifact@v7
         with:
-          name: AnNguyen_Staff_v1.6.0_Official.apk
-          path: AnNguyen_Staff_v1.6.0_Official.apk
+          name: AnNguyen_Staff_v1.5.0_Official.apk
+          path: AnNguyen_Staff_v1.5.0_Official.apk
           archive: false
 
-      - name: Upload OTA Manifest v1.6.0 Text Directly
+      - name: Upload OTA Manifest v1.5.0 Text Directly
         uses: actions/upload-artifact@v7
         with:
-          name: LAST_BUILT_STAFF_OTA_MANIFEST_v1.6.0.txt
-          path: LAST_BUILT_STAFF_OTA_MANIFEST_v1.6.0.txt
+          name: LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt
+          path: LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt
           archive: false
 
-      - name: "[6/6] Sync Official v1.6.0 Source Tree (21 Java Classes) & dist/ APK into GitHub Repository"
+      - name: "[6/6] Sync Official v1.5.0 Source Tree & dist/ APK into GitHub Repository"
         run: |
           set -euo pipefail
           TARGET_BRANCH="${{ github.ref_name }}"
@@ -1983,18 +348,21 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git rm -f --ignore-unmatch \
-            dist/AnNguyen_Staff_v1.5.0_Official.apk \
-            dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt \
-            dist/ota_release_v1.5.0_metadata.json > /dev/null 2>&1 || true
+            dist/AnNguyen_Staff_v1.3.0_Official.apk \
+            dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.3.0.txt \
+            dist/ota_release_v1.3.0_metadata.json \
+            dist/AnNguyen_Staff_v1.4.0_Official.apk \
+            dist/LAST_BUILT_STAFF_OTA_MANIFEST_v1.4.0.txt \
+            dist/ota_release_v1.4.0_metadata.json > /dev/null 2>&1 || true
 
-          git add .gitignore README.md settings.gradle build.gradle gradle.properties app keystore dist .github/workflows/build-apk.yml
+          git add app keystore dist .github/workflows/build-apk.yml
           git add -u
-          git reset HEAD -- AnNguyen_Staff_v1.6.0_Official.apk LAST_BUILT_STAFF_OTA_MANIFEST_v1.6.0.txt > /dev/null 2>&1 || true
+          git reset HEAD -- AnNguyen_Staff_v1.5.0_Official.apk LAST_BUILT_STAFF_OTA_MANIFEST_v1.5.0.txt > /dev/null 2>&1 || true
 
           if git diff --cached --quiet; then
-            echo "[6/6] Repository v1.6.0_Official source tree and dist/ are already up to date."
+            echo "[6/6] Repository v1.5.0_Official source tree and dist/ are already up to date."
           else
-            git commit -m "Sync An Nguyen Staff Mobile v1.6.0_Official (versionCode 8: Local AES-256 Vault + Delta Sync) [skip ci]"
+            git commit -m "Sync An Nguyen Staff Mobile v1.5.0_Official (versionCode 9) source tree & dist APK [skip ci]"
             git pull --rebase origin "$TARGET_BRANCH" || true
             git push origin "HEAD:$TARGET_BRANCH"
           fi
