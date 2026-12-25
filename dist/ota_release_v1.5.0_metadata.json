@@ -5,9 +5,9 @@
   "semVer": "1.5.0",
   "fileName": "AnNguyen_Staff_v1.5.0_Official.apk",
   "fileSizeBytes": 333673,
-  "sha256HexUpper": "2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491",
-  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|9|1.5.0|2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491|333673",
-  "builtAtUtc": "2026-12-24 15:36:38 UTC",
+  "sha256HexUpper": "BFB45F2F15DD041BE990C9C4CB625F3977DF6F30C607B396C2C45EBDEAEB48A0",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|9|1.5.0|BFB45F2F15DD041BE990C9C4CB625F3977DF6F30C607B396C2C45EBDEAEB48A0|333673",
+  "builtAtUtc": "2026-12-25 00:45:32 UTC",
   "isMandatory": false,
   "notesVi": "• Đồng bộ toàn diện WebScript v8.6.5 / v8.7.0 Unified Master (Phiên kép ANMSESS1 01 giờ & đủ 6 vai trò RBAC)\n• Quét mã QR & Mã ghép nối 6 ký tự mở khóa AdminPortal Web/PC + Tự đăng ký Nhân sự HR xác thực OTP Gmail\n• Hộp tiếp nhận đa định dạng (nhận Chia sẻ từ Zalo/Gmail) chống trùng SHA-256 & đọc bằng Gemini PDF AI Grounded\n• Sổ doanh thu E-Invoice 2023–2026 (nạp .xlsx vi sai, Direct Sync 2 công ty), Kho Hàng WMS v8.6.5 & Trộn Hợp đồng Word A4 gửi Zalo",
   "notesEn": "• End-to-end WebScript v8.6.5 / v8.7.0 synchronization (1-hour ANMSESS1 dual session & 6 RBAC roles)\n• Banking-safe PC/Web QR Sign-In scanner (6-char Pair Code) & Staff HR Onboarding with 6-digit Gmail OTP\n• Multi-format Smart File Intake (Zalo/Gmail share target) with SHA-256 dedup & Gemini PDF AI Grounded\n• 2023–2026 E-Invoice Sales Ledger (.xlsx diff, 2-entity Direct Sync), WMS v8.6.5 SSO & A4 Word Contract Generator with Zalo share"

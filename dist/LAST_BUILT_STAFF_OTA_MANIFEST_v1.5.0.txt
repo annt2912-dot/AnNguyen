@@ -8,10 +8,10 @@ Ten tep APK       : AnNguyen_Staff_v1.5.0_Official.apk
 Package ID        : com.annguyen.staff
 VersionCode       : 9
 Phien ban SemVer  : 1.5.0
-Thoi gian Build   : 2026-12-24 15:36:38 UTC
+Thoi gian Build   : 2026-12-25 00:45:32 UTC
 Dung luong (Bytes): 333673
-Ma bam SHA-256    : 2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491
-Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|9|1.5.0|2DD4B89A4D32D66C6ECBDBF19C4AC84D3922EB5EABD3DAEA545A9A348B77C491|333673
+Ma bam SHA-256    : BFB45F2F15DD041BE990C9C4CB625F3977DF6F30C607B396C2C45EBDEAEB48A0
+Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|9|1.5.0|BFB45F2F15DD041BE990C9C4CB625F3977DF6F30C607B396C2C45EBDEAEB48A0|333673
 ------------------------------------------------------------------------
 GHI CHU NANG CAP (TIENG VIET):
 • Đồng bộ toàn diện WebScript v8.6.5 / v8.7.0 Unified Master (Phiên kép ANMSESS1 01 giờ & đủ 6 vai trò RBAC)
