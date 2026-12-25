@@ -1,22 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">An Nguyen Staff</string>
-    <string name="company_legal_name">CÔNG TY TNHH TMDV TBYT AN NGUYÊN</string>
-    <string name="entity_an_short">An Nguyen (0317818605)</string>
-    <string name="entity_nt_short">Nam Thanh (0318438162)</string>
-    <string name="ota_card_title">OTA Software Update Center (ANMAPK1)</string>
-    <string name="ota_btn_check_now">Check for OTA Update</string>
-    <string name="ota_btn_install_now">Download &amp; Install Update</string>
-    <string name="ota_badge_mandatory">MANDATORY</string>
-    <string name="ota_badge_optional">OPTIONAL</string>
-    <string name="cstech_screen_title">CS &amp; Technical Lookup Desk</string>
-    <string name="cstech_btn_escalate">Escalate to Manager</string>
-    <string name="drive_voucher_title">Tax ID &amp; Google Drive Vouchers</string>
-    <string name="drive_btn_upload">Push Voucher to Google Drive</string>
-    <string name="todo_inbox_title">Today\'s Action Inbox (To-Do)</string>
-    <string name="exec_dual_entity_title">Dual-Entity Cashflow &amp; Receivables</string>
-    <string name="accounting_desk_title">Accounting, Bank &amp; KCT E-Invoice Desk</string>
-    <string name="accounting_btn_push_einv">Push 50-Col KCT Draft to einvoice.com.vn</string>
-    <string name="manager_approval_title">Executive ANM4 Remote Signing Desk</string>
-    <string name="portal_webview_title">Secure Web Portal &amp; Word A4 Preview</string>
+    <string name="app_name">An Nguyên · Nam Thanh Staff</string>
 </resources>

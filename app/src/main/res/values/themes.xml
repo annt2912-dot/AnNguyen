@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AnNguyenStaffV88" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/anm_navy</item>
+        <item name="colorPrimaryVariant">@color/anm_navy_dark</item>
+        <item name="colorSecondary">@color/anm_teal</item>
+        <item name="android:statusBarColor">@color/anm_navy_dark</item>
+        <item name="android:windowBackground">@color/anm_bg</item>
+    </style>
+</resources>
