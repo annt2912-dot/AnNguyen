@@ -1,0 +1,2 @@
+-keep class com.annguyen.staff.** { *; }
+-dontwarn com.google.mlkit.**
