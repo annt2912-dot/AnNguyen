@@ -1,0 +1,13 @@
+{
+  "channel": "Staff_Apk_Releases",
+  "packageId": "com.annguyen.staff",
+  "versionCode": 880,
+  "semVer": "8.8.0",
+  "fileName": "AnNguyen_Staff_v8.8.0_Official.apk",
+  "fileSizeBytes": 25408229,
+  "sha256HexUpper": "0A0936DCDCE91AAA0C5A3E05E96788211E16603BEF145B3D026981F2DFC38E35",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|880|8.8.0|0A0936DCDCE91AAA0C5A3E05E96788211E16603BEF145B3D026981F2DFC38E35|25408229",
+  "builtAtUtc": "2026-12-25 01:06:12 UTC",
+  "isMandatory": false,
+  "notesVi": "• Phien ban chinh thuc v8.8.0 (Build 880) dong bo toan trinh WebScript, Admin Portal, WinApp & APK\n• Bo sung Quet QR CameraX + ML Kit & Nhap Ma may tinh (PC-/WB-) mo khoa Web/WinApp 1 cham\n• Xac thuc OTP Email 6 so bat buoc cho thiet bi moi + Ma dang nhap nhanh tren thiet bi da tin cay\n• Chia giao dien rieng theo dung 9 Vai tro / Phong ban (Ban Giam doc, Ke toan, Kinh doanh, Ky su, Kho WMS, HR, CSKH, Chi xem)"
+}

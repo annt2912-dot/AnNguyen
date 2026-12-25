@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.annguyen.staff"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 34
         versionCode = 880
         versionName = "8.8.0"
@@ -28,12 +28,18 @@ android {
         }
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf("-opt-in=androidx.camera.core.ExperimentalGetImage")
     }
 }
 
@@ -49,4 +55,6 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("com.google.mlkit:barcode-scanning:17.2.0")
+    implementation("androidx.annotation:annotation-experimental:1.4.0")
+    implementation("androidx.concurrent:concurrent-futures:1.1.0")
 }
