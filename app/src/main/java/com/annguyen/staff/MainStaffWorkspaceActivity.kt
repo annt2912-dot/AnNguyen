@@ -109,7 +109,16 @@ class MainStaffWorkspaceActivity : AppCompatActivity() {
         }
 
         refreshWorkspaceProfileSilent()
+        OtaFourHourJobServiceV96.scheduleNextFourHourCheck(this)
+        V96VaultAndSyncManager.kickOffBackgroundSync(this, session, activeCompanyId)
         AndroidOtaSelfUpdaterV88.checkUpdateInteractive(this, silentIfUpToDate = true)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
+        if (ev?.action == android.view.MotionEvent.ACTION_DOWN && ::session.isInitialized) {
+            SlidingSessionTrackerV96.onUserInteraction(this, session.sessionToken)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {
@@ -217,6 +226,7 @@ class MainStaffWorkspaceActivity : AppCompatActivity() {
         }
         deptStrip.addView(tvDeptBannerBadge)
         deptStrip.addView(tvDeptBannerDesc)
+        deptStrip.addView(V96VaultAndSyncManager.buildQuickV96Toolbar(this))
         root.addView(deptStrip)
 
         // 1.3. Thanh Tab Mo-dun Ngang (Chi hien thi dung cac mo-dun cua Phong ban)

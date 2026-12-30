@@ -1,0 +1,13 @@
+{
+  "packageId": "com.annguyen.staff",
+  "versionCode": 960,
+  "semVer": "9.6.0",
+  "fileName": "AnNguyen_Staff_v9.6.0_Official.apk",
+  "fileSizeBytes": 25393612,
+  "sha256HexUpper": "95E3A8A654E269508FF0C382315AB10C047783EA98B38AA39CABE583494DC255",
+  "canonicalSigningPayload": "ANMAPK1|com.annguyen.staff|960|9.6.0|95E3A8A654E269508FF0C382315AB10C047783EA98B38AA39CABE583494DC255|25393612",
+  "otaCheckIntervalHours": 4,
+  "mailPrefetchDays": 15,
+  "resourceCacheDays": 30,
+  "builtAtUtc": "2026-12-30 15:51:15 UTC"
+}

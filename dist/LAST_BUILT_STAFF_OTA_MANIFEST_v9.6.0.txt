@@ -1,0 +1,15 @@
+========================================================================
+THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v9.6.0_Official (BUILD 960)
+========================================================================
+Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)
+Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)
+Tuong thich       : WebScript v9.6 (Z_960_MobileApk_V96_Bridge.gs & 1-Channel Auto-OTA)
+Ten tep APK       : AnNguyen_Staff_v9.6.0_Official.apk
+Package ID        : com.annguyen.staff
+VersionCode       : 960
+Phien ban SemVer  : 9.6.0
+Thoi gian Build   : 2026-12-30 15:51:15 UTC
+Dung luong (Bytes): 25393612
+Ma bam SHA-256    : 95E3A8A654E269508FF0C382315AB10C047783EA98B38AA39CABE583494DC255
+Chuoi ky ANMAPK1  : ANMAPK1|com.annguyen.staff|960|9.6.0|95E3A8A654E269508FF0C382315AB10C047783EA98B38AA39CABE583494DC255|25393612
+========================================================================

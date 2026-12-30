@@ -20,7 +20,7 @@ class RpcSessionExpiredExceptionV88(message: String) : Exception(message)
 object StaffRpcClientV88 {
     private const val CHANNEL_MOBILE = "STAFF_MOBILE_APP_V70"
     private const val CHANNEL_RPC = "STAFF_WINAPP_RPC_V70"
-    private const val APP_VERSION_NAME = "8.8.0"
+    private const val APP_VERSION_NAME = "9.6.0"
     private const val TIMEOUT_MS = 60_000
 
     /**
@@ -126,7 +126,7 @@ object StaffRpcClientV88 {
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Encoding", "gzip")
-            setRequestProperty("User-Agent", "AnNguyenStaffMobile/8.8.0 (Android; DualEntityERP)")
+            setRequestProperty("User-Agent", "AnNguyenStaffMobile/9.6.0 (Android; DualEntityERP)")
             setFixedLengthStreamingMode(bytes.size)
         }
 
@@ -158,7 +158,7 @@ object StaffRpcClientV88 {
                 readTimeout = TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Accept-Encoding", "gzip")
-                setRequestProperty("User-Agent", "AnNguyenStaffMobile/8.8.0 (Android; DualEntityERP)")
+                setRequestProperty("User-Agent", "AnNguyenStaffMobile/9.6.0 (Android; DualEntityERP)")
             }
             try {
                 val code = getConn.responseCode

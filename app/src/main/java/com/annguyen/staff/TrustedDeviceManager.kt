@@ -44,8 +44,9 @@ object TrustedDeviceManager {
         val machineCode: String,
         val workspaceProfileJson: String
     ) {
-        fun isExpired(): Boolean = System.currentTimeMillis() >= expiresAtMs
-        fun remainingSeconds(): Long = ((expiresAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        fun effectiveExpiresMs(): Long = maxOf(expiresAtMs, SlidingSessionTrackerV96.slidingExpiryMs)
+        fun isExpired(): Boolean = System.currentTimeMillis() >= effectiveExpiresMs()
+        fun remainingSeconds(): Long = ((effectiveExpiresMs() - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
     }
 
     @SuppressLint("HardwareIds")
