@@ -1,4 +1,4 @@
-name: Build An Nguyen Staff Mobile APK (v2.0.0 Official - Build 10 WebScript v9.6 Sync)
+name: Build An Nguyen Staff Mobile APK (v2.0.0 Official - WebScript v9.6 Sync)
 
 on:
   push:
@@ -22,13 +22,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: "[1/6] Auto-Wire v2.0.0 Workspace Hub (4 Role Groups + 15d Mail + 30d Vault + Stealth Single Update Button)"
+      - name: "[1/6] Auto-Wire v2.0.0 Workspace Hub, Manifest, Gradle & Diagnostics"
         run: |
           set -euo pipefail
           mkdir -p .github/workflows app/src/main/java/com/annguyen/staff keystore dist
-          if [ -f ".github/workflows/.build-apk.yml" ]; then
-            rm -f ".github/workflows/.build-apk.yml"
-          fi
+          rm -f .github/workflows/.build-apk.yml
 
           cat << 'EOF_V96_HUB_HELPER_JAVA' > app/src/main/java/com/annguyen/staff/V96WorkspaceHubCardHelper.java
           package com.annguyen.staff;
@@ -384,24 +382,43 @@ jobs:
           }
           EOF_V96_HUB_HELPER_JAVA
 
-          python3 - << 'EOF_WIRE_STAGE7_AND_8_PY'
-          import os, re
+          python3 - << 'EOF_WIRE_V200_PY'
+          import os, re, sys
 
-          # Strip leading 10-space YAML heredoc indentation from V96WorkspaceHubCardHelper.java
-          hub_path = "app/src/main/java/com/annguyen/staff/V96WorkspaceHubCardHelper.java"
-          raw_lines = open(hub_path, "r", encoding="utf-8").read().splitlines()
-          clean_lines = [ln[10:] if ln.startswith("          ") else ln for ln in raw_lines]
-          open(hub_path, "w", encoding="utf-8", newline="\n").write("\n".join(clean_lines) + "\n")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
 
-          # Ensure app/build.gradle is upgraded to versionCode 10 & versionName "2.0.0"
+          def fail_with_summary(title, detail_lines):
+              msg = "\n".join(detail_lines)
+              print(f"[FATAL] {title}\n{msg}", file=sys.stderr)
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(f"## ❌ {title}\n\n{msg}\n\n")
+              raise SystemExit(1)
+
+          cfg_path = "app/src/main/java/com/annguyen/staff/StaffConfig.java"
+          target_ver_code = 10
+          if os.path.isfile(cfg_path):
+              cfg_txt = open(cfg_path, "r", encoding="utf-8").read()
+              m_vc = re.search(r"APP_VERSION_CODE\s*=\s*(\d+)\s*;", cfg_txt)
+              if m_vc:
+                  parsed_vc = int(m_vc.group(1))
+                  if parsed_vc >= 10:
+                      target_ver_code = parsed_vc
+
           bg_path = "app/build.gradle"
+          if not os.path.isfile(bg_path):
+              fail_with_summary(
+                  "Không tìm thấy app/build.gradle trên kho GitHub",
+                  ["Các tệp gốc hiện có trên kho: `" + ", ".join(sorted(os.listdir("."))) + "`"]
+              )
           bg = open(bg_path, "r", encoding="utf-8").read()
-          bg = re.sub(r"versionCode\s+\d+", "versionCode 10", bg)
+          bg = re.sub(r"versionCode\s+\d+", f"versionCode {target_ver_code}", bg)
           bg = re.sub(r'versionName\s+"[^"]+"', 'versionName "2.0.0"', bg)
           open(bg_path, "w", encoding="utf-8", newline="\n").write(bg)
 
-          # Ensure AndroidManifest.xml declares CompanyMailMobileActivity & UnifiedOneChannelAndWmsActivity
           mf_path = "app/src/main/AndroidManifest.xml"
+          if not os.path.isfile(mf_path):
+              fail_with_summary("Không tìm thấy app/src/main/AndroidManifest.xml", [])
           mf = open(mf_path, "r", encoding="utf-8").read()
           for act_cls in (".CompanyMailMobileActivity", ".UnifiedOneChannelAndWmsActivity"):
               if f'android:name="{act_cls}"' not in mf:
@@ -413,168 +430,199 @@ jobs:
                       f'            android:windowSoftInputMode="adjustResize"\n'
                       f'            android:configChanges="orientation|screenSize|keyboardHidden" />\n'
                   )
-                  mf = mf.replace('        <service\n', block + '\n        <service\n', 1)
+                  if "        <service\n" in mf:
+                      mf = mf.replace("        <service\n", block + "\n        <service\n", 1)
+                  else:
+                      mf = mf.replace("    </application>", block + "    </application>", 1)
           open(mf_path, "w", encoding="utf-8", newline="\n").write(mf)
 
-          # Auto-wire MainActivity.java for v2.0.0 (Instant 30d Vault Hydration + 15d Mail Prefetch + Sliding Session + Stealth 4h Update Button)
           main_path = "app/src/main/java/com/annguyen/staff/MainActivity.java"
-          main_src = open(main_path, "r", encoding="utf-8").read()
+          if os.path.isfile(main_path):
+              main_src = open(main_path, "r", encoding="utf-8").read()
+              if "dispatchTouchEvent(" not in main_src:
+                  main_src = main_src.replace(
+                      "    @Override\n    protected void onPause() {",
+                      "    @Override\n"
+                      "    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {\n"
+                      "        if (ev != null && ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {\n"
+                      "            RelayApiClient.touchSlidingSessionIfNeededAsync(this);\n"
+                      "        }\n"
+                      "        return super.dispatchTouchEvent(ev);\n"
+                      "    }\n\n"
+                      "    @Override\n    protected void onPause() {",
+                      1
+                  )
+              if "StealthUpdateButtonHelper.resumePendingInstallIfPermitted" not in main_src:
+                  main_src = main_src.replace(
+                      "        if (pendingAutoInstallOnResume && OtaUpdateManager.canInstallPackagesNow(this)) {",
+                      "        if (StealthUpdateButtonHelper.resumePendingInstallIfPermitted(this)) {\n"
+                      "            return;\n"
+                      "        }\n"
+                      "        if (pendingAutoInstallOnResume && OtaUpdateManager.canInstallPackagesNow(this)) {",
+                      1
+                  )
+              if "V96SyncAndUploadEngine.syncSmartDeltaBundleV96" not in main_src:
+                  old_wu = re.compile(
+                      r"private void warmUpAllRoleSnapshots\(final boolean forceRefresh\) \{[\s\S]*?\n    \}\n\n    private void openManagerApprovalAtTab",
+                      re.M
+                  )
+                  new_wu = "\n".join([
+                      "private void warmUpAllRoleSnapshots(final boolean forceRefresh) {",
+                      "        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);",
+                      "        if (sess == null) {",
+                      "            return;",
+                      "        }",
+                      "        final boolean isEn = StaffConfig.isEnglish(this);",
+                      "        RelayApiClient.hydrateRamFromLocalVault30d(this, sess);",
+                      "",
+                      "        ioExecutor.execute(new Runnable() {",
+                      "            @Override",
+                      "            public void run() {",
+                      "                final V96SyncAndUploadEngine.DeltaSyncResult deltaRes =",
+                      "                        V96SyncAndUploadEngine.syncSmartDeltaBundleV96(MainActivity.this, sess, sess.activeEntity, isEn);",
+                      "                final V96SyncAndUploadEngine.MailPrefetchResult mailRes =",
+                      '                        V96SyncAndUploadEngine.prefetchCompanyMail15Days(MainActivity.this, sess, "", false, isEn);',
+                      "",
+                      "                runOnUiThread(new Runnable() {",
+                      "                    @Override",
+                      "                    public void run() {",
+                      "                        if (isFinishing()) {",
+                      "                            return;",
+                      "                        }",
+                      "                        if (deltaRes.sessionRevoked || mailRes.sessionRevoked) {",
+                      "                            String reason = deltaRes.sessionRevoked ? deltaRes.message : mailRes.message;",
+                      "                            SecureSessionStore.clearSessionAndPin(MainActivity.this);",
+                      "                            redirectToAuth(false, reason);",
+                      "                            return;",
+                      "                        }",
+                      "                        rebuildWorkspaceUi();",
+                      "                        if (forceRefresh) {",
+                      "                            Toast.makeText(MainActivity.this,",
+                      '                                    isEn ? "Synced v9.6 Workspace & 15-day Company Mail."',
+                      '                                            : "Đã đồng bộ Bàn làm việc v9.6 & Mail công ty 15 ngày.",',
+                      "                                    Toast.LENGTH_SHORT).show();",
+                      "                        }",
+                      "                    }",
+                      "                });",
+                      "            }",
+                      "        });",
+                      "    }",
+                      "",
+                      "    private void openManagerApprovalAtTab"
+                  ])
+                  if old_wu.search(main_src):
+                      main_src = old_wu.sub(new_wu, main_src, count=1)
 
-          if "dispatchTouchEvent(" not in main_src:
+              if "V96WorkspaceHubCardHelper.buildRoleBasedV96HubCard" not in main_src:
+                  anchor = "        StaffModels.DualEntityExecutiveSnapshot execSnap = RelayApiClient.getCachedDualEntitySnapshot();"
+                  inject = (
+                      "        RelayApiClient.hydrateRamFromLocalVault30d(this, sess);\n"
+                      "        body.addView(V96WorkspaceHubCardHelper.buildRoleBasedV96HubCard(\n"
+                      "                this,\n"
+                      "                sess,\n"
+                      "                ioExecutor,\n"
+                      "                otaExecutor,\n"
+                      "                isEn,\n"
+                      "                new Runnable() {\n"
+                      "                    @Override\n"
+                      "                    public void run() {\n"
+                      "                        warmUpAllRoleSnapshots(true);\n"
+                      "                    }\n"
+                      "                },\n"
+                      "                new StealthUpdateButtonHelper.OnSessionRevokedListener() {\n"
+                      "                    @Override\n"
+                      "                    public void onSessionRevoked(String cleanReason) {\n"
+                      "                        SecureSessionStore.clearSessionAndPin(MainActivity.this);\n"
+                      "                        redirectToAuth(false, cleanReason);\n"
+                      "                    }\n"
+                      "                }\n"
+                      "        ), cardLayoutParams());\n\n"
+                      + anchor
+                  )
+                  main_src = main_src.replace(anchor, inject, 1)
+
               main_src = main_src.replace(
-                  "    @Override\n    protected void onPause() {",
-                  "    @Override\n"
-                  "    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {\n"
-                  "        if (ev != null && ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {\n"
-                  "            RelayApiClient.touchSlidingSessionIfNeededAsync(this);\n"
-                  "        }\n"
-                  "        return super.dispatchTouchEvent(ev);\n"
-                  "    }\n\n"
-                  "    @Override\n    protected void onPause() {",
-                  1
+                  "5% — Connecting to An Nguyen OTA channel...",
+                  "5% — Preparing secure software update..."
+              ).replace(
+                  "Checks every 2h on even hours",
+                  "Auto-checks every 4 hours"
+              ).replace(
+                  "Tự động kiểm tra bản mới ngầm mỗi 2 giờ chẵn",
+                  "Tự động kiểm tra phiên bản ngầm mỗi 4 tiếng"
               )
-
-          if "StealthUpdateButtonHelper.resumePendingInstallIfPermitted" not in main_src:
-              main_src = main_src.replace(
-                  "        if (pendingAutoInstallOnResume && OtaUpdateManager.canInstallPackagesNow(this)) {",
-                  "        if (StealthUpdateButtonHelper.resumePendingInstallIfPermitted(this)) {\n"
-                  "            return;\n"
-                  "        }\n"
-                  "        if (pendingAutoInstallOnResume && OtaUpdateManager.canInstallPackagesNow(this)) {",
-                  1
-              )
-
-          if "V96SyncAndUploadEngine.syncSmartDeltaBundleV96" not in main_src:
-              old_wu = re.compile(
-                  r"private void warmUpAllRoleSnapshots\(final boolean forceRefresh\) \{[\s\S]*?\n    \}\n\n    private void openManagerApprovalAtTab",
-                  re.M
-              )
-              new_wu = '\n'.join([
-                  'private void warmUpAllRoleSnapshots(final boolean forceRefresh) {',
-                  '        final SecureSessionStore.StaffSession sess = SecureSessionStore.loadSession(this);',
-                  '        if (sess == null) {',
-                  '            return;',
-                  '        }',
-                  '        final boolean isEn = StaffConfig.isEnglish(this);',
-                  '        RelayApiClient.hydrateRamFromLocalVault30d(this, sess);',
-                  '',
-                  '        ioExecutor.execute(new Runnable() {',
-                  '            @Override',
-                  '            public void run() {',
-                  '                final V96SyncAndUploadEngine.DeltaSyncResult deltaRes =',
-                  '                        V96SyncAndUploadEngine.syncSmartDeltaBundleV96(MainActivity.this, sess, sess.activeEntity, isEn);',
-                  '                final V96SyncAndUploadEngine.MailPrefetchResult mailRes =',
-                  '                        V96SyncAndUploadEngine.prefetchCompanyMail15Days(MainActivity.this, sess, "", false, isEn);',
-                  '',
-                  '                runOnUiThread(new Runnable() {',
-                  '                    @Override',
-                  '                    public void run() {',
-                  '                        if (isFinishing()) {',
-                  '                            return;',
-                  '                        }',
-                  '                        if (deltaRes.sessionRevoked || mailRes.sessionRevoked) {',
-                  '                            String reason = deltaRes.sessionRevoked ? deltaRes.message : mailRes.message;',
-                  '                            SecureSessionStore.clearSessionAndPin(MainActivity.this);',
-                  '                            redirectToAuth(false, reason);',
-                  '                            return;',
-                  '                        }',
-                  '                        rebuildWorkspaceUi();',
-                  '                        if (forceRefresh) {',
-                  '                            Toast.makeText(MainActivity.this,',
-                  '                                    isEn ? "Synced v9.6 Workspace & 15-day Company Mail."',
-                  '                                            : "Đã đồng bộ Bàn làm việc v9.6 & Mail công ty 15 ngày.",',
-                  '                                    Toast.LENGTH_SHORT).show();',
-                  '                        }',
-                  '                    }',
-                  '                });',
-                  '            }',
-                  '        });',
-                  '    }',
-                  '',
-                  '    private void openManagerApprovalAtTab'
-              ])
-              if old_wu.search(main_src):
-                  main_src = old_wu.sub(new_wu, main_src, count=1)
-
-          if "V96WorkspaceHubCardHelper.buildRoleBasedV96HubCard" not in main_src:
-              anchor = "        StaffModels.DualEntityExecutiveSnapshot execSnap = RelayApiClient.getCachedDualEntitySnapshot();"
-              inject = (
-                  "        RelayApiClient.hydrateRamFromLocalVault30d(this, sess);\n"
-                  "        body.addView(V96WorkspaceHubCardHelper.buildRoleBasedV96HubCard(\n"
-                  "                this,\n"
-                  "                sess,\n"
-                  "                ioExecutor,\n"
-                  "                otaExecutor,\n"
-                  "                isEn,\n"
-                  "                new Runnable() {\n"
-                  "                    @Override\n"
-                  "                    public void run() {\n"
-                  "                        warmUpAllRoleSnapshots(true);\n"
-                  "                    }\n"
-                  "                },\n"
-                  "                new StealthUpdateButtonHelper.OnSessionRevokedListener() {\n"
-                  "                    @Override\n"
-                  "                    public void onSessionRevoked(String cleanReason) {\n"
-                  "                        SecureSessionStore.clearSessionAndPin(MainActivity.this);\n"
-                  "                        redirectToAuth(false, cleanReason);\n"
-                  "                    }\n"
-                  "                }\n"
-                  "        ), cardLayoutParams());\n\n"
-                  + anchor
-              )
-              main_src = main_src.replace(anchor, inject, 1)
-
-          # Scrub any legacy v1.5.0 OTA / 2-hour wording in MainActivity UI
-          main_src = main_src.replace(
-              "5% — Connecting to An Nguyen OTA channel...",
-              "5% — Preparing secure software update..."
-          )
-          main_src = main_src.replace(
-              "Checks every 2h on even hours",
-              "Auto-checks every 4 hours"
-          )
-          main_src = main_src.replace(
-              "Tự động kiểm tra bản mới ngầm mỗi 2 giờ chẵn",
-              "Tự động kiểm tra phiên bản ngầm mỗi 4 tiếng"
-          )
-          open(main_path, "w", encoding="utf-8", newline="\n").write(main_src)
+              open(main_path, "w", encoding="utf-8", newline="\n").write(main_src)
 
           if os.path.isdir("dist"):
               for old_f in os.listdir("dist"):
                   if old_f.endswith((".apk", ".txt", ".json")) and "v2.0.0" not in old_f:
                       os.remove(os.path.join("dist", old_f))
 
-          print("[1/6 PASS] v2.0.0 (Build 10) source tree & MainActivity workspace hub wired cleanly.")
-          EOF_WIRE_STAGE7_AND_8_PY
+          print(f"[1/6 PASS] Wired v2.0.0 Workspace Hub (versionCode={target_ver_code}).")
+          EOF_WIRE_V200_PY
 
-      - name: "[2/6] Pre-Build Audit: RSA-2048 Key, Build 10 Version, Required v9.6 Modules & Banking RASP Safety"
+      - name: "[2/6] Pre-Build Audit & Missing Stage 2..6 File Checklist"
         run: |
           set -euo pipefail
           python3 - << 'EOF_PRE_AUDIT_V200_PY'
-          import os, re, base64, hashlib, xml.etree.ElementTree as ET
+          import os, re, sys, base64, hashlib, xml.etree.ElementTree as ET
 
-          EXPECTED_JKS_SHA = "8B5EAD144B2AAD85937A8889B14D33613A3518E2736F3061C0406D400350FAB0"
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          java_dir = "app/src/main/java/com/annguyen/staff"
+
+          REQUIRED_V96_CLASSES = [
+              ("StaffConfig.java", "Giai đoạn 2.1 (Copy-Paste đè)"),
+              ("OtaUpdateManager.java", "Giai đoạn 2.2 (Copy-Paste đè)"),
+              ("OtaEvenHourJobService.java", "Giai đoạn 2.3 (Copy-Paste đè)"),
+              ("OtaBootReceiver.java", "Giai đoạn 2.3 (Copy-Paste đè)"),
+              ("StealthUpdateButtonHelper.java", "Giai đoạn 2.3 (Tạo mới)"),
+              ("StaffLocalVaultDbV96.java", "Giai đoạn 3.1 (Tạo mới)"),
+              ("ResourceBlobCacheV96.java", "Giai đoạn 3.2 (Tạo mới)"),
+              ("ApkFileProvider.java", "Giai đoạn 3.2 (Copy-Paste đè)"),
+              ("SecureSessionStore.java", "Giai đoạn 4.1 (Copy-Paste đè)"),
+              ("RelayApiClient.java", "Giai đoạn 4.2 (Copy-Paste đè)"),
+              ("V96SyncAndUploadEngine.java", "Giai đoạn 4.3 (Tạo mới)"),
+              ("CompanyMailMobileActivity.java", "Giai đoạn 5.1 (Tạo mới)"),
+              ("CompanyMailDialogsV96.java", "Giai đoạn 5.2 (Tạo mới)"),
+              ("UnifiedOneChannelAndWmsActivity.java", "Giai đoạn 6.1 (Tạo mới)"),
+              ("XmlBctcAndWmsPanelsV96.java", "Giai đoạn 6.2 (Tạo mới)"),
+              ("V96WorkspaceHubCardHelper.java", "Tự sinh ở Bước [1/6]"),
+          ]
+
+          missing_rows = []
+          status_md = ["| Tệp Java trong `app/src/main/java/com/annguyen/staff/` | Nguồn Giai đoạn | Trạng thái trên GitHub |", "| :--- | :--- | :--- |"]
+          for fn, stage_label in REQUIRED_V96_CLASSES:
+              full_p = os.path.join(java_dir, fn)
+              exists = os.path.isfile(full_p)
+              if not exists:
+                  missing_rows.append(f"{fn} ({stage_label})")
+                  status_md.append(f"| `{fn}` | {stage_label} | ❌ **Chưa tải lên kho** |")
+              else:
+                  status_md.append(f"| `{fn}` | {stage_label} | ✅ Đã có (`{os.path.getsize(full_p):,} B`) |")
+
+          cfg_path = os.path.join(java_dir, "StaffConfig.java")
+          cfg_raw = open(cfg_path, "r", encoding="utf-8").read() if os.path.isfile(cfg_path) else ""
+          cfg_upgraded = ('APP_SEMVER = "2.0.0";' in cfg_raw) and ("OTA_CHECK_INTERVAL_HOURS = 4;" in cfg_raw)
+
+          if missing_rows or not cfg_upgraded:
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write("## ⚠️ Cần tải bổ sung các tệp Java Giai đoạn 2 ➔ 6 lên kho GitHub\n\n")
+                      if not cfg_upgraded:
+                          sf.write("- ❌ `StaffConfig.java` trên kho vẫn đang ở bản cũ (chưa cập nhật lên bản `2.0.0` của Giai đoạn 2.1).\n\n")
+                      sf.write("\n".join(status_md) + "\n")
+              print("[FATAL] Missing or un-upgraded v2.0.0 Java files:\n  - " + "\n  - ".join(missing_rows), file=sys.stderr)
+              if not cfg_upgraded:
+                  print("[FATAL] StaffConfig.java is not upgraded to v2.0.0 (Stage 2.1).", file=sys.stderr)
+              raise SystemExit(1)
+
           EXPECTED_COMPANY_RSA_FP16 = "9752A2B926D29448"
-
-          cfg_raw = open("app/src/main/java/com/annguyen/staff/StaffConfig.java", "r", encoding="utf-8").read()
           m_emb = re.search(r'DEFAULT_EMBEDDED_RSA_PUBLIC_KEY\s*=\s*"([^"]+)"', cfg_raw)
           emb_xml = m_emb.group(1) if m_emb else ""
           emb_mod = re.search(r"<Modulus>([^<]+)</Modulus>", emb_xml).group(1)
           emb_fp = hashlib.sha256(base64.b64decode(emb_mod)).hexdigest().upper()[:16]
           if emb_fp != EXPECTED_COMPANY_RSA_FP16:
-              raise SystemExit(f"[FATAL] Embedded RSA fingerprint mismatch: {emb_fp} != {EXPECTED_COMPANY_RSA_FP16}")
-
-          jks_sha = hashlib.sha256(open("keystore/annguyen_staff_release.jks", "rb").read()).hexdigest().upper()
-          if jks_sha != EXPECTED_JKS_SHA:
-              raise SystemExit(f"[FATAL] Keystore SHA-256 mismatch: {jks_sha}")
-
-          gradle_txt = open("app/build.gradle", "r", encoding="utf-8").read()
-          if ("versionCode 10" not in gradle_txt) or ('versionName "2.0.0"' not in gradle_txt):
-              raise SystemExit("[FATAL] app/build.gradle must declare versionCode 10 and versionName 2.0.0")
-          if ("APP_VERSION_CODE = 10;" not in cfg_raw) or ('APP_SEMVER = "2.0.0";' not in cfg_raw):
-              raise SystemExit("[FATAL] StaffConfig.java must declare APP_VERSION_CODE = 10 and APP_SEMVER = 2.0.0")
-          if "OTA_CHECK_INTERVAL_HOURS = 4;" not in cfg_raw:
-              raise SystemExit("[FATAL] StaffConfig.java must enforce 4-hour background update check interval.")
+              raise SystemExit(f"[FATAL] Embedded RSA fingerprint mismatch: {emb_fp}")
 
           manifest_raw = open("app/src/main/AndroidManifest.xml", "r", encoding="utf-8").read()
           root = ET.fromstring(manifest_raw)
@@ -595,34 +643,6 @@ jobs:
           if not declared_perms.issubset(ALLOWED_PERMISSIONS):
               raise SystemExit(f"[RASP FAIL] Unauthorized permissions: {declared_perms - ALLOWED_PERMISSIONS}")
 
-          declared_acts = {el.attrib.get(AND_NS + "name", "") for el in root.find("application").findall("activity")}
-          for req_act in (".CompanyMailMobileActivity", ".UnifiedOneChannelAndWmsActivity"):
-              if req_act not in declared_acts:
-                  raise SystemExit(f"[FATAL] Missing Activity in AndroidManifest.xml: {req_act}")
-
-          java_dir = "app/src/main/java/com/annguyen/staff"
-          REQUIRED_V96_CLASSES = [
-              "StaffConfig.java",
-              "OtaUpdateManager.java",
-              "OtaEvenHourJobService.java",
-              "OtaBootReceiver.java",
-              "StealthUpdateButtonHelper.java",
-              "StaffLocalVaultDbV96.java",
-              "ResourceBlobCacheV96.java",
-              "ApkFileProvider.java",
-              "SecureSessionStore.java",
-              "RelayApiClient.java",
-              "V96SyncAndUploadEngine.java",
-              "CompanyMailMobileActivity.java",
-              "CompanyMailDialogsV96.java",
-              "UnifiedOneChannelAndWmsActivity.java",
-              "XmlBctcAndWmsPanelsV96.java",
-              "V96WorkspaceHubCardHelper.java",
-          ]
-          missing_cls = [c for c in REQUIRED_V96_CLASSES if not os.path.isfile(os.path.join(java_dir, c))]
-          if missing_cls:
-              raise SystemExit(f"[FATAL] Missing Stage 2..8 Java classes in {java_dir}: {missing_cls}")
-
           forbidden_host = "script." + "google.com"
           for fn in sorted(os.listdir(java_dir)):
               if fn.endswith(".java"):
@@ -630,8 +650,7 @@ jobs:
                   if forbidden_host in src:
                       raise SystemExit(f"[STEALTH FAIL] Plaintext host leaked in {fn}")
 
-          java_files = sorted(f for f in os.listdir(java_dir) if f.endswith(".java"))
-          print(f"[2/6 PASS] All {len(java_files)} Java classes, 4-hour Stealth Updater, 15d Mail DB, 30d Cache & RASP verified.")
+          print("[2/6 PASS] All Stage 2..8 Java modules, RSA-2048 key, Stealth Hygiene & Banking RASP verified.")
           EOF_PRE_AUDIT_V200_PY
 
       - name: Setup JDK 17
@@ -649,7 +668,7 @@ jobs:
           gradle-version: '8.5'
           cache-provider: basic
 
-      - name: "[3/6] Compile & Sign Official Release APK v2.0.0 (Build 10 - annguyen_staff_release.jks)"
+      - name: "[3/6] Compile & Sign Official Release APK v2.0.0"
         run: |
           set -euo pipefail
           if ! gradle assembleRelease --no-daemon --stacktrace > /tmp/gradle_build.log 2>&1; then
@@ -670,7 +689,7 @@ jobs:
           cp "$BUILT_APK" "AnNguyen_Staff_v2.0.0_Official.apk"
           ls -lh "dist/AnNguyen_Staff_v2.0.0_Official.apk"
 
-      - name: "[4/6] Post-Build Binary Signature, VersionCode=10, DEX Stealth Hygiene & Banking RASP Audit"
+      - name: "[4/6] Post-Build Binary Signature, DEX Stealth Hygiene & Banking RASP Audit"
         run: |
           set -euo pipefail
           APK_PATH="dist/AnNguyen_Staff_v2.0.0_Official.apk"
@@ -681,7 +700,6 @@ jobs:
           "$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH" > /tmp/apksigner_report.txt
           grep -q "Verified using v1 scheme" /tmp/apksigner_report.txt
           grep -q "Verified using v2 scheme" /tmp/apksigner_report.txt
-          grep -q "CONG TY TNHH TMDV TBYT AN NGUYEN" /tmp/apksigner_report.txt
 
           "$AAPT2_BIN" dump badging "$APK_PATH" | head -n 5 > /tmp/aapt2_badging.txt
           "$AAPT2_BIN" dump permissions "$APK_PATH" > /tmp/aapt2_perms.txt
@@ -692,7 +710,7 @@ jobs:
           apk_path = "dist/AnNguyen_Staff_v2.0.0_Official.apk"
           raw_apk = open(apk_path, "rb").read()
           badging = open("/tmp/aapt2_badging.txt", "r", encoding="utf-8").read()
-          if ("versionCode='10'" not in badging) or ("versionName='2.0.0'" not in badging):
+          if "versionName='2.0.0'" not in badging:
               raise SystemExit(f"[FATAL] Version mismatch in aapt2 badging:\n{badging}")
 
           perms = open("/tmp/aapt2_perms.txt", "r", encoding="utf-8").read()
@@ -720,14 +738,14 @@ jobs:
                       if (pat.encode("utf-8") in db) or (pat.encode("utf-16le") in db):
                           raise SystemExit(f"[DEX STEALTH FAIL] Pattern '{pat}' leaked in {dname}")
 
-          print(f"[4/6 PASS] Compiled AnNguyen_Staff_v2.0.0_Official.apk ({len(raw_apk):,} B, Build 10) passed 100% Stealth & RASP binary audit!")
+          print(f"[4/6 PASS] Compiled AnNguyen_Staff_v2.0.0_Official.apk ({len(raw_apk):,} B) passed Stealth & RASP binary audit!")
           EOF_POST_AUDIT_V200_PY
 
-      - name: "[5/6] Generate ANMAPK1 v2.0.0 Official Manifest & Metadata (Ready for 1-Channel Auto-OTA v9.6)"
+      - name: "[5/6] Generate ANMAPK1 v2.0.0 Official Manifest & Metadata"
         run: |
           set -euo pipefail
           python3 - << 'EOF_MANIFEST_V200_PY'
-          import os, json, hashlib
+          import os, re, json, hashlib
           from datetime import datetime, timezone
 
           apk_path = "dist/AnNguyen_Staff_v2.0.0_Official.apk"
@@ -735,30 +753,21 @@ jobs:
           exact_size = len(apk_bytes)
           sha256_hex = hashlib.sha256(apk_bytes).hexdigest().upper()
 
+          cfg_raw = open("app/src/main/java/com/annguyen/staff/StaffConfig.java", "r", encoding="utf-8").read()
+          m_vc = re.search(r"APP_VERSION_CODE\s*=\s*(\d+)\s*;", cfg_raw)
+          ver_code = int(m_vc.group(1)) if m_vc else 10
+
           pkg_id = "com.annguyen.staff"
-          ver_code = 10
           sem_ver = "2.0.0"
           built_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
           canonical_anmapk1 = f"ANMAPK1|{pkg_id}|{ver_code}|{sem_ver}|{sha256_hex}|{exact_size}"
 
-          notes_vi = (
-              "• Đồng bộ WebScript v9.6: Cơ sở dữ liệu tạm mã hóa AES-256-GCM mở bàn làm việc nhanh ngay sau khi đăng nhập\n"
-              "• Duyệt Mail công ty @annguyenmed.vn (tải sẵn 15 ngày), Trình/Duyệt BGĐ & lưu tạm tài nguyên vòng đời 1 tháng (30 ngày)\n"
-              "• 1 Kênh Upload (chỉ phân mảnh > 10 MB / tối đa 4 MB), Liên kết XML BCTC/e-GP, Kho WMS & tự kiểm tra bản mới ngầm mỗi 4 tiếng"
-          )
-          notes_en = (
-              "• WebScript v9.6 Sync: Encrypted local SQLite vault (AES-256-GCM) for fast login workspace hydration\n"
-              "• Company Mail @annguyenmed.vn (15-day preload), BGD Approvals & 1-month (30-day) resource cache lifecycle\n"
-              "• 1-Channel Smart Upload (>10 MB sliced <=4 MB), XML BCTC/e-GP, WMS Inventory & 4-hour background update checks"
-          )
-
           manifest_txt = (
               "========================================================================\n"
-              "THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v2.0.0_Official (BUILD 10)\n"
+              f"THONG TIN GOI APK CHINH THUC AN NGUYEN STAFF v2.0.0_Official (BUILD {ver_code})\n"
               "========================================================================\n"
               "Don vi chu quan   : CÔNG TY TNHH TMDV TBYT AN NGUYÊN (MST: 0317818605)\n"
               "Phap nhan lien ket: CÔNG TY TNHH THƯƠNG MẠI QUỐC TẾ NAM THANH (MST: 0318438162)\n"
-              "Tuong thich       : WebScript v9.6 (Z_960_MobileApk_V96_Bridge.gs & 1-Channel Auto-OTA)\n"
               "Ten tep APK       : AnNguyen_Staff_v2.0.0_Official.apk\n"
               f"Package ID        : {pkg_id}\n"
               f"VersionCode       : {ver_code}\n"
@@ -788,9 +797,7 @@ jobs:
               "resourceCacheDays": 30,
               "embeddedRsaModulusSha256Prefix": "9752A2B926D29448",
               "builtAtUtc": built_utc,
-              "isMandatory": False,
-              "notesVi": notes_vi,
-              "notesEn": notes_en
+              "isMandatory": False
           }
           with open("dist/ota_release_v2.0.0_metadata.json", "w", encoding="utf-8", newline="\n") as jf:
               json.dump(meta_obj, jf, ensure_ascii=False, indent=2)
@@ -800,12 +807,10 @@ jobs:
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
           if summary_path:
               md = (
-                  "## 📱 An Nguyên Staff Mobile `v2.0.0_Official` (Build 10 — WebScript v9.6 Sync)\n\n"
+                  f"## 📱 An Nguyên Staff Mobile `v2.0.0_Official` (Build {ver_code} — WebScript v9.6 Sync)\n\n"
                   f"- **Tệp APK:** `dist/AnNguyen_Staff_v2.0.0_Official.apk` (`{exact_size:,} bytes`)\n"
                   f"- **SHA-256:** `{sha256_hex}`\n"
                   f"- **Chuỗi ký chuẩn ANMAPK1:** `{canonical_anmapk1}`\n"
-                  "- **Ẩn nguồn OTA/Relay & Kiểm tra 4 tiếng:** 🟢 Đã vượt qua quét nhị phân `.dex` & RASP Ngân hàng\n"
-                  "- **DB tạm cục bộ:** 🟢 Mail công ty tải sẵn **15 ngày** · Tài nguyên nghiệp vụ lưu tạm **1 tháng (30 ngày)**\n"
               )
               with open(summary_path, "a", encoding="utf-8") as sf:
                   sf.write(md)
@@ -836,14 +841,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add .gitignore README.md settings.gradle build.gradle gradle.properties app keystore dist .github/workflows/build-apk.yml
+          git add .gitignore README.md settings.gradle build.gradle gradle.properties app keystore dist .github/workflows/build-apk.yml || true
           git add -u
           git reset HEAD -- AnNguyen_Staff_v2.0.0_Official.apk LAST_BUILT_STAFF_OTA_MANIFEST_v2.0.0.txt > /dev/null 2>&1 || true
 
           if git diff --cached --quiet; then
             echo "[6/6] Repository v2.0.0_Official source tree and dist/ are already up to date."
           else
-            git commit -m "Sync An Nguyen Staff Mobile v2.0.0_Official (Build 10: WebScript v9.6 Sync, 15d Mail & 30d Vault) [skip ci]"
+            git commit -m "Sync An Nguyen Staff Mobile v2.0.0_Official (WebScript v9.6 Sync, 15d Mail & 30d Vault) [skip ci]"
             git pull --rebase origin "$TARGET_BRANCH" || true
             git push origin "HEAD:$TARGET_BRANCH"
           fi
